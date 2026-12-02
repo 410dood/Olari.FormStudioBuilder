@@ -280,20 +280,46 @@ table.fs-table.fs-table--plain th {
   height: 0;
 }
 
-/* Editor only: make the page break and a borderless table visible. */
-.rjsf-builder__rich-surface .fs-page-break {
+/* v0.13.0 Page break block (blockStyle "pageBreak"): nothing on the fill
+   form. It prints the same <div class="fs-page-break"> as above. */
+.rjsf-builder__content-block--pagebreak {
+  display: none;
+}
+
+/* Designer only: a page break shows as a dashed bar with a label, in the text
+   editor, as a Page break block on the designer canvas, and in the designer's
+   Document preview (the viewer, and with it the PDF sheet, always carries a
+   rjsf-builder--theme-* class, so it never shows there). */
+.rjsf-builder__rich-surface .fs-page-break,
+.rjsf-builder__col--draggable .rjsf-builder__content-block--pagebreak,
+.rjsf-builder:not([class*="rjsf-builder--theme-"])
+  .rjsf-builder__document-preview-body
+  .fs-page-break {
+  display: block;
   height: auto;
   margin: 8px 0;
   border-top: 2px dashed #9aa3af;
 }
 
-.rjsf-builder__rich-surface .fs-page-break::after {
+.rjsf-builder__rich-surface .fs-page-break::after,
+.rjsf-builder__col--draggable .rjsf-builder__content-block--pagebreak::after,
+.rjsf-builder:not([class*="rjsf-builder--theme-"])
+  .rjsf-builder__document-preview-body
+  .fs-page-break::after {
   content: "Page break";
   display: block;
   font-size: 11px;
   color: #6b7280;
   text-align: center;
 }
+
+.rjsf-builder:not([class*="rjsf-builder--theme-"])
+  .rjsf-builder__document-preview-body
+  .fs-page-break::after {
+  content: "Page break (a new PDF page starts here)";
+}
+
+/* Editor only: make a borderless table visible. */
 
 .rjsf-builder__rich-surface table.fs-table.fs-table--plain td,
 .rjsf-builder__rich-surface table.fs-table.fs-table--plain th {

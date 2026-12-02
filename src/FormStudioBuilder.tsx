@@ -31,9 +31,50 @@ import type {
   ObjectItem
 } from "mendix";
 import { Big } from "big.js";
-import Form from "@rjsf/core";
-import { getTemplate } from "@rjsf/utils";
+import Form, { getDefaultRegistry } from "@rjsf/core";
+import {
+  ADDITIONAL_PROPERTY_FLAG,
+  getTemplate,
+  getUiOptions
+} from "@rjsf/utils";
 import validator from "@rjsf/validator-ajv8";
+import {
+  FsSigningContext,
+  type OwnedQuestion,
+  PALETTE_PARTS,
+  PART_LABEL,
+  type PlaceAnswer,
+  type SignerRef,
+  type SignPart,
+  SignerPlaceField,
+  SigningPropertiesPanel,
+  TurnHost,
+  canHaveOwner,
+  checkSigning,
+  isSignerPlace,
+  newPlaceProps,
+  normalizeSignPart,
+  normalizeSignerKey,
+  placeSpecOf,
+  placingCountText,
+  renderPlaceHtml,
+  setOwnedQuestions,
+  signerKindOfKey,
+  signerTitle,
+  signersFromRows,
+  signingStateOf
+} from "./signing";
+import {
+  CLIENT_DATA_PINNED,
+  FIELD_TOOL_META,
+  FILLS_IN_ORDER,
+  FORM_CONTENT_META,
+  SIGN_TOOL_META,
+  TOOL_GROUPS,
+  groupMatches,
+  tokenChip,
+  toolMatches
+} from "./toolbox";
 import "./ui/FormStudioBuilder.css";
 import "./ui/FormStudioBuilder-pdf.css";
 type JsonObject = Record<string, any>;
@@ -162,6 +203,10 @@ interface DataSourceItem {
   resolvedOutputHtmlAttr?: EditableValue<string>;
   resolvedPdfHtmlAttr?: EditableValue<string>;
   formDataAttr?: EditableValue<string>;
+  /** Fill from Prior: the answers copied from the earlier document (baseline). */
+  priorAnswersJsonAttr?: EditableValue<string>;
+  /** Fill from Prior: banner text, e.g. "CCA · locked 10/14/2026 · J. Smith". */
+  priorSourceTextAttr?: EditableValue<string>;
   fieldCountAttr?: EditableValue<Big>;
   requiredFieldCountAttr?: EditableValue<Big>;
   sectionCountAttr?: EditableValue<Big>;
@@ -233,6 +278,19 @@ export interface FormStudioBuilderProps {
   activeBillingCodesDatagrid2?: ReactNode;
   recentDrugTestDatagrid2?: ReactNode;
   recentVitalsDatagrid2?: ReactNode;
+  /** Designer: the form's signers (Signing group, place properties, Check). */
+  signersSource?: ListValue;
+  signerKeyAttr?: ListAttributeValue<string>;
+  signerTitleAttr?: ListAttributeValue<string>;
+  /** Viewer: guided signing turn for a signer of this kind. */
+  turnFor?: "none" | "client";
+  turnStart?: "auto" | "trigger";
+  onTurnFinish?: ActionValue<{
+    signature: string | undefined;
+    initials: string | undefined;
+    places: string | undefined;
+    answers: string | undefined;
+  }>;
 }
 interface VisibilityRule {
   id: string;
@@ -311,16 +369,24 @@ interface FormComponent {
    *  validation + keyboard (absorbs the former "email" field type). */
   textFormat?: "email";
   /** Text blocks (contentBlock): visual role. undefined = paragraph.
-   *  Divider and spacer render layout chrome and produce no document text. */
-  blockStyle?: "heading1" | "heading2" | "paragraph" | "divider" | "spacer";
+   *  Divider and spacer render layout chrome and produce no document text.
+   *  Page break starts a new page in the PDF; it is invisible on the form. */
+  blockStyle?:
+    | "heading1"
+    | "heading2"
+    | "paragraph"
+    | "divider"
+    | "spacer"
+    | "pageBreak";
   /** Extra space above this item in the document output ("a little" /
    *  "more"). On a Spacer block it is the size of the space itself. */
   outputSpaceBefore?: OutputSpace;
   /** Field override of the form's answer placement: "under" prints the answer
-   *  on its own line under the question, "beside" next to it. Ignored for a
-   *  matrix (it already prints a title and one row per line) and for fields
-   *  with their own wording. undefined = same as the form. */
-  outputPlacement?: "under" | "beside";
+   *  on its own line under the question, "beside" next to it, "below" prints
+   *  the answer on a line with the label under it (paper-form style). Ignored
+   *  for a matrix (it already prints a title and one row per line) and for
+   *  fields with their own wording. undefined = same as the form. */
+  outputPlacement?: OutputPlacement;
   /** Field override of the form's "Unanswered questions". "hide" is also
    *  written as hideOutputIfEmpty: true so v0.8.0 prints it the same way.
    *  undefined = same as the form (or "hide" when only the old
@@ -382,6 +448,20 @@ interface FormComponent {
   columnSpan?: number;
   repeatGroup?: RepeatGroupConfig;
   visibility?: VisibilityConfig;
+  /** Signature only (0.15.0): the signer this place belongs to
+   *  ("sigline.<client|staff|other>[.n]"). Absent = "Anyone, not tracked":
+   *  the draw / type box stored in the answers. */
+  signer?: string;
+  /** Signature with a signer: what the place holds. Absent = "signature". */
+  signPart?: SignPart;
+  /** Initials place: its number among the signer's initials (from 1). */
+  placeNo?: number;
+  /** "Filled in by" (0.16.0): the signer ("sigline.<client|staff|other>[.n]")
+   *  who fills this question in during their signing turn. Simple questions
+   *  only (OWNER_TYPES), never in a repeat group, never with staffOnly. Absent
+   *  = Anyone (or Staff only when staffOnly is set). Same property name as the
+   *  PDF form widget's fields. */
+  owner?: string;
 }
 interface FormDefinition {
   version: number;
@@ -464,7 +544,16 @@ interface BuilderOptions {
   /** Print group titles as headings. */
   outputGroupTitles: boolean;
 }
-type OutputLayout = "beside" | "above" | "inline";
+type OutputLayout = "beside" | "above" | "below" | "inline";
+/** Field-level placement override. "under" is the field form of layout
+ *  "above"; "below" is the same word in both. */
+type OutputPlacement = "under" | "beside" | "below";
+function resolveOutputPlacement(value: unknown): OutputPlacement | undefined {
+  const placement = clean(value).toLowerCase();
+  return placement === "under" || placement === "beside" || placement === "below"
+    ? (placement as OutputPlacement)
+    : undefined;
+}
 type OutputDensity = "compact" | "standard" | "spacious";
 type OutputSpace = "small" | "large";
 const DEFAULT_BUILDER_OPTIONS: BuilderOptions = {
@@ -491,20 +580,22 @@ const DEFAULT_FORM: FormDefinition = {
   components: []
 };
 const UNDO_STACK_LIMIT = 100;
+// Names as in the toolbox (0.16.0, shared with the PDF form designer). Only the
+// names changed; the types are the stored ones.
 const FIELD_TYPES: Array<{ type: FieldType; label: string }> = [
-  { type: "text", label: "Text input" },
-  { type: "number", label: "Number" },
-  { type: "checkbox", label: "Checkbox" },
-  { type: "date", label: "Date / time" },
-  { type: "select", label: "Dropdown" },
-  { type: "radio", label: "Radio group" },
-  { type: "yesno", label: "Yes/No" },
+  { type: "text", label: FIELD_TOOL_META.text.label },
+  { type: "number", label: FIELD_TOOL_META.number.label },
+  { type: "checkbox", label: FIELD_TOOL_META.checkbox.label },
+  { type: "date", label: FIELD_TOOL_META.date.label },
+  { type: "select", label: FIELD_TOOL_META.select.label },
+  { type: "radio", label: FIELD_TOOL_META.radio.label },
+  { type: "yesno", label: FIELD_TOOL_META.yesno.label },
   { type: "contentBlock", label: "Text block" },
-  { type: "datagrid", label: "Datagrid" },
+  { type: "datagrid", label: FIELD_TOOL_META.datagrid.label },
   { type: "systemDatagrid2", label: "System Template" },
   { type: "signature", label: "Signature" },
-  { type: "total", label: "Calculated total" },
-  { type: "matrix", label: "Matrix / rating grid" }
+  { type: "total", label: FIELD_TOOL_META.total.label },
+  { type: "matrix", label: FIELD_TOOL_META.matrix.label }
 ];
 const DATAGRID_COLUMN_TYPES: Array<{
   type: DataGridColumnType;
@@ -723,30 +814,10 @@ const SYSTEM_TEMPLATES: SystemTemplateDefinition[] = [
     ]
   }
 ];
-const FIELD_PALETTE_GROUPS: Array<{
-  key: string;
-  label: string;
-  types: FieldType[];
-}> = [
-  {
-    key: "basic",
-    label: "Basic",
-    types: ["text", "number", "date"]
-  },
-  {
-    key: "choice",
-    label: "Choice",
-    types: ["select", "radio", "yesno", "checkbox", "matrix"]
-  },
-  {
-    key: "special",
-    label: "Special",
-    // "signature" removed from the palette (signatures are handled at the
-    // form/document level now); the type itself stays supported so existing
-    // templates with signature fields keep working.
-    types: ["datagrid", "total"]
-  }
-];
+// 0.16.0: the toolbox groups (Basic / Choice / Special) became one "Fills in"
+// group, in the order of FILLS_IN_ORDER (toolbox.ts).
+/** "Filled in by" select value for Staff only (stored as staffOnly: true). */
+const FILLED_BY_STAFF = "__staffOnly";
 /** Word-style formatting palette: each entry is a preset over contentBlock. */
 const FORMATTING_PRESETS: Array<{
   blockStyle: NonNullable<FormComponent["blockStyle"]>;
@@ -757,11 +828,55 @@ const FORMATTING_PRESETS: Array<{
   { blockStyle: "heading2", label: "Subheading", defaultText: "Subheading" },
   { blockStyle: "paragraph", label: "Paragraph", defaultText: "" },
   { blockStyle: "divider", label: "Divider", defaultText: "" },
-  { blockStyle: "spacer", label: "Spacer", defaultText: "" }
+  { blockStyle: "spacer", label: "Spacer", defaultText: "" },
+  { blockStyle: "pageBreak", label: "Page break", defaultText: "" }
 ];
+/** What a Page break block prints: the same marker the text editor's
+ *  "Page break" button inserts (FormStudioBuilder-pdf.css breaks after it). */
+const PAGE_BREAK_HTML = '<div class="fs-page-break"></div>';
 const BLOCK_STYLE_SET = new Set(
   FORMATTING_PRESETS.map((preset) => preset.blockStyle)
 );
+/** A read-only client data item (0.16.0): "data:<token key>~<label>", both
+ *  URI-encoded. It adds a text block that prints the label and the value. */
+type ClientDataPreset = `data:${string}`;
+/** What a toolbox item adds besides its type: a text block style, for a
+ *  signature the kind of signing place ("signature|initials"), or a client
+ *  data item ("contentBlock|data:..."). */
+type PalettePreset =
+  | NonNullable<FormComponent["blockStyle"]>
+  | SignPart
+  | ClientDataPreset;
+function clientDataPreset(tokenKey: string, label: string): ClientDataPreset {
+  return `data:${encodeURIComponent(tokenKey)}~${encodeURIComponent(label)}`;
+}
+function parseClientDataPreset(
+  preset: string | undefined
+): { tokenKey: string; label: string } | null {
+  if (!preset || !preset.startsWith("data:")) {
+    return null;
+  }
+  const body = preset.slice(5);
+  const cut = body.indexOf("~");
+  try {
+    const tokenKey = clean(decodeURIComponent(cut < 0 ? body : body.slice(0, cut)));
+    const label = cut < 0 ? "" : clean(decodeURIComponent(body.slice(cut + 1)));
+    return /^[A-Za-z0-9_.-]+$/.test(tokenKey)
+      ? { tokenKey, label: label || tokenKey }
+      : null;
+  } catch (_error) {
+    return null;
+  }
+}
+function parsePalettePreset(raw: string | undefined): PalettePreset | undefined {
+  if (BLOCK_STYLE_SET.has(raw as any)) {
+    return raw as PalettePreset;
+  }
+  if (parseClientDataPreset(raw)) {
+    return raw as ClientDataPreset;
+  }
+  return normalizeSignPart(raw);
+}
 const YES_NO_OPTIONS = ["yes", "no"];
 const YES_NO_OPTION_LABELS: Record<string, string> = {
   yes: "Yes",
@@ -2158,6 +2273,268 @@ function computePrefilledKeys(
 }
 // Stable identity for the disabled path so downstream memos don't churn.
 const EMPTY_PREFILLED_KEYS: ReadonlySet<string> = new Set<string>();
+// ---- Fill from Prior (0.14.0) ---------------------------------------------
+// Staff viewer only. The server copies the earlier document's answers into the
+// new section and hands the same JSON over as the baseline (priorAnswersJsonAttr);
+// each answer is compared with it, so staff can tell an answer carried forward
+// from one they changed or added. View state only: nothing here is saved, and
+// document output / PDF HTML never see it.
+type PriorAnswerState = "carried" | "updated" | "new";
+interface PriorAnswerMark {
+  state: PriorAnswerState;
+  /** Updated answers only: "Previously: <answer as printed>". */
+  previous?: string;
+}
+/** Keyed by top-level answer key (a repeat group's key for its members). */
+type PriorAnswerMarks = Record<string, PriorAnswerMark>;
+/** One answer: a field, or a repeat group's rows (all its members). */
+interface PriorAnswerEntry {
+  key: string;
+  members: FormComponent[];
+}
+/** The prior side, worked out once per baseline: per answer that had a prior
+ *  answer, its comparable value and its "Previously: ..." text. */
+interface PriorBaseline {
+  entries: PriorAnswerEntry[];
+  byKey: Map<string, { comparable: string; previous: string }>;
+}
+const PRIOR_PREVIOUS_MAX_CHARS = 200;
+const PRIOR_TAG_LABELS: Record<PriorAnswerState, string> = {
+  carried: "From prior",
+  updated: "Updated",
+  new: "New"
+};
+/** Comparable form of an answer: strings trimmed, numbers as text, arrays
+ *  sorted, object keys sorted. "", null, false, [] and {} are empty
+ *  (undefined), so a cleared answer equals one never given. */
+function normalizePriorValue(value: unknown): unknown {
+  if (value == null) {
+    return undefined;
+  }
+  if (typeof value === "string") {
+    const trimmed = value.trim();
+    return trimmed ? trimmed : undefined;
+  }
+  if (typeof value === "number") {
+    return Number.isFinite(value) ? String(value) : undefined;
+  }
+  if (typeof value === "boolean") {
+    return value ? "true" : undefined;
+  }
+  if (Array.isArray(value)) {
+    const items = value
+      .map((item) => normalizePriorValue(item))
+      .filter((item) => item !== undefined)
+      .map((item) => JSON.stringify(item))
+      .sort();
+    return items.length ? items : undefined;
+  }
+  if (typeof value === "object") {
+    const source = value as Record<string, unknown>;
+    const next: Record<string, unknown> = {};
+    Object.keys(source)
+      .sort()
+      .forEach((key) => {
+        const item = normalizePriorValue(source[key]);
+        if (item !== undefined) {
+          next[key] = item;
+        }
+      });
+    return Object.keys(next).length ? next : undefined;
+  }
+  return undefined;
+}
+/** Stable text for comparing two answers; "" when the answer is empty. */
+function priorComparableValue(value: unknown): string {
+  const normalized = normalizePriorValue(value);
+  return normalized === undefined ? "" : JSON.stringify(normalized);
+}
+/** A component's whole answer: a repeat group's rows for its members, a data
+ *  grid's rows without the row id (bookkeeping, not an answer). */
+function priorAnswerOf(component: FormComponent, data: JsonObject): unknown {
+  if (component.repeatGroup?.key) {
+    return data[component.repeatGroup.key];
+  }
+  const value = data[component.key];
+  const rowIdKey =
+    component.type === "datagrid"
+      ? normalizeKey(clean(component.datagridRowIdKey || ""))
+      : "";
+  if (!rowIdKey || !Array.isArray(value)) {
+    return value;
+  }
+  return value.map((row) => {
+    if (!row || typeof row !== "object" || Array.isArray(row)) {
+      return row;
+    }
+    const rest: JsonObject = {};
+    Object.keys(row as JsonObject).forEach((key) => {
+      if (key !== rowIdKey) {
+        rest[key] = (row as JsonObject)[key];
+      }
+    });
+    return rest;
+  });
+}
+/** "Previously: ..." with the answer as the document prints it (option
+ *  labels, dates, Yes/No); a repeat group lists its members' answers. */
+function formatPriorPrevious(
+  components: FormComponent[],
+  prior: JsonObject
+): string {
+  const text =
+    components.length === 1 && !components[0].repeatGroup?.key
+      ? getComponentTokenValue(components[0], prior)
+      : components
+          .map((member) => {
+            const value = clean(getComponentTokenValue(member, prior));
+            return value ? `${clean(member.label) || member.key}: ${value}` : "";
+          })
+          .filter(Boolean)
+          .join(" · ");
+  const shown = clean(text).replace(/\s+/g, " ");
+  if (!shown) {
+    return "Previously: (blank)";
+  }
+  return `Previously: ${
+    shown.length > PRIOR_PREVIOUS_MAX_CHARS
+      ? `${shown.slice(0, PRIOR_PREVIOUS_MAX_CHARS - 1)}…`
+      : shown
+  }`;
+}
+/** Is the answer given? The same test as the section counts. */
+function isPriorAnswerGiven(members: FormComponent[], data: JsonObject): boolean {
+  return members.some((member) => hasOutputValue(member, data));
+}
+/** The prior side, once per baseline (not per keystroke). Text blocks, chart
+ *  grids, calculated totals and signatures are not answers. */
+function buildPriorBaseline(
+  components: FormComponent[],
+  prior: JsonObject
+): PriorBaseline {
+  const entries: PriorAnswerEntry[] = [];
+  const groupMembers = new Map<string, FormComponent[]>();
+  components.forEach((component) => {
+    if (
+      !isTrackableSectionSummaryComponent(component) ||
+      component.type === "signature"
+    ) {
+      return;
+    }
+    const groupKey = component.repeatGroup?.key;
+    if (!groupKey) {
+      entries.push({ key: component.key, members: [component] });
+      return;
+    }
+    const members = groupMembers.get(groupKey);
+    if (members) {
+      members.push(component);
+      return;
+    }
+    const nextMembers = [component];
+    groupMembers.set(groupKey, nextMembers);
+    entries.push({ key: groupKey, members: nextMembers });
+  });
+  const byKey: PriorBaseline["byKey"] = new Map();
+  entries.forEach(({ key, members }) => {
+    if (isPriorAnswerGiven(members, prior)) {
+      byKey.set(key, {
+        comparable: priorComparableValue(priorAnswerOf(members[0], prior)),
+        previous: formatPriorPrevious(members, prior)
+      });
+    }
+  });
+  return { entries, byKey };
+}
+/**
+ * Carried / updated / new per answer, against the current answers (only this
+ * side is worked out per keystroke). Only questions shown now (visibility
+ * rules) are marked. A value seeded from the chart this session is not "new":
+ * the section header already says it was prefilled from the chart.
+ */
+function buildPriorAnswerMarks(
+  baseline: PriorBaseline,
+  current: JsonObject,
+  chartPrefilled: ReadonlySet<string>,
+  componentsByKey: Map<string, FormComponent>
+): PriorAnswerMarks {
+  const marks: PriorAnswerMarks = {};
+  baseline.entries.forEach(({ key, members }) => {
+    if (!isComponentVisibleForSummary(members[0], current, componentsByKey)) {
+      return;
+    }
+    const before = baseline.byKey.get(key);
+    const answered = isPriorAnswerGiven(members, current);
+    if (before) {
+      marks[key] =
+        answered &&
+        priorComparableValue(priorAnswerOf(members[0], current)) ===
+          before.comparable
+          ? { state: "carried" }
+          : { state: "updated", previous: before.previous };
+    } else if (answered && !chartPrefilled.has(key)) {
+      marks[key] = { state: "new" };
+    }
+  });
+  return marks;
+}
+/** Same marks? (keeps the marks context stable while typing). */
+function samePriorAnswerMarks(
+  a: PriorAnswerMarks,
+  b: PriorAnswerMarks
+): boolean {
+  const keys = Object.keys(a);
+  return (
+    keys.length === Object.keys(b).length &&
+    keys.every(
+      (key) =>
+        b[key] !== undefined &&
+        a[key].state === b[key].state &&
+        a[key].previous === b[key].previous
+    )
+  );
+}
+/** The banner's counts sentence, from the marks. */
+function describePriorCounts(marks: PriorAnswerMarks): string {
+  const counts: Record<PriorAnswerState, number> = {
+    carried: 0,
+    updated: 0,
+    new: 0
+  };
+  Object.keys(marks).forEach((key) => {
+    counts[marks[key].state] += 1;
+  });
+  if (!counts.carried && !counts.updated && !counts.new) {
+    return "No answers carried forward.";
+  }
+  return `${counts.carried} answer${
+    counts.carried === 1 ? "" : "s"
+  } carried forward · ${counts.updated} updated · ${counts.new} new.`;
+}
+/** Answer keys in the given states (the banner filter's snapshot). */
+function priorKeysInStates(
+  marks: PriorAnswerMarks,
+  states: PriorAnswerState[]
+): ReadonlySet<string> {
+  return new Set(
+    Object.keys(marks).filter((key) => states.includes(marks[key].state))
+  );
+}
+/** The fill form's field wrapper (and its control) for an answer key. */
+function findFillFormField(
+  root: HTMLElement,
+  instanceIdPrefix: string,
+  key: string
+): { control: HTMLElement | null; field: HTMLElement | null } {
+  const control =
+    document.getElementById(`${instanceIdPrefix}_${key}`) ||
+    root.querySelector<HTMLElement>(`[id^="${instanceIdPrefix}_${key}"]`);
+  const field =
+    control && root.contains(control)
+      ? (control.closest(".rjsf-field") as HTMLElement | null)
+      : null;
+  return { control, field };
+}
 function replaceOutputTokens(
   template: string,
   tokenValues: Record<string, string>
@@ -2316,6 +2693,9 @@ function getDefaultDocumentOutputTemplate(component: FormComponent): string {
   }
   if (component.type === "contentBlock") {
     // Divider/spacer are form-layout chrome only; headings print bold.
+    if (component.blockStyle === "pageBreak") {
+      return PAGE_BREAK_HTML;
+    }
     if (
       component.blockStyle === "divider" ||
       component.blockStyle === "spacer"
@@ -2660,6 +3040,7 @@ const OUTPUT_DASH = "—";
 const OUTPUT_LAYOUT_LABELS: Record<OutputLayout, string> = {
   beside: "Beside the question",
   above: "Under the question",
+  below: "Label under the answer line",
   inline: "One line (classic)"
 };
 const OUTPUT_UNANSWERED_LABELS: Record<"dash" | "hide", string> = {
@@ -2787,8 +3168,11 @@ function renderOutputRow(
   valueHtml: string,
   options: {
     stacked?: boolean;
-    placement?: "under" | "beside";
-    /** Matrix rows: never stack on label length. */
+    placement?: OutputPlacement;
+    /** The form's layout: in "below", a row with no placement of its own (or
+     *  a "beside" one that does not fit) prints label-under-line as well. */
+    layout?: OutputLayout;
+    /** Matrix rows: never stack on label length, never take a placement. */
     matrixRow?: boolean;
   } = {}
 ): string {
@@ -2803,14 +3187,19 @@ function renderOutputRow(
       plainLength > 140 ||
       /<br\s*\/?>/i.test(valueHtml) ||
       (!options.matrixRow && labelLength > OUTPUT_LONG_LABEL_CHARS));
-  // Placement override classes, so the override also works in layouts whose
-  // default is the other placement (and in "One line (classic)").
-  const placementClass =
-    options.placement === "under"
-      ? " fsdoc-row--under"
-      : options.placement === "beside" && !long
-      ? " fsdoc-row--beside"
-      : "";
+  // The effective placement as a class: the field override (so it also works
+  // in layouts whose default is another placement, and in "One line
+  // (classic)"), else "below" when that is the form's layout. A "beside"
+  // override that does not fit falls back to the layout. Resolved here so the
+  // CSS needs no layout-specific :not() chains.
+  const override =
+    options.matrixRow || (options.placement === "beside" && long)
+      ? undefined
+      : options.placement;
+  const placement =
+    override ??
+    (!options.matrixRow && options.layout === "below" ? "below" : undefined);
+  const placementClass = placement ? ` fsdoc-row--${placement}` : "";
   const value = valueHtml
     ? `<span class="fsdoc-value">${valueHtml}</span>`
     : `<span class="fsdoc-value fsdoc-empty">${OUTPUT_DASH}</span>`;
@@ -2899,7 +3288,8 @@ function renderStructuredFieldOutput(
   component: FormComponent,
   simple: { labelTemplate: string; stacked: boolean; valueToken: string } | null,
   tokenValues: Record<string, string>,
-  unanswered: "dash" | "hide"
+  unanswered: "dash" | "hide",
+  layout: OutputLayout
 ): string | null {
   const labelHtml = simple
     ? replaceOutputTokens(simple.labelTemplate, tokenValues)
@@ -2940,9 +3330,16 @@ function renderStructuredFieldOutput(
   if (!valueHtml && unanswered === "hide") {
     return "";
   }
+  // A plain "label: answer" wording (imported forms) ignores the field's
+  // placement override, except "below" (it only moves the label); the form's
+  // "below" layout applies to it as well (renderOutputRow).
   return renderOutputRow(labelHtml, valueHtml, {
     stacked: simple?.stacked,
-    placement: simple ? undefined : component.outputPlacement
+    placement:
+      simple && component.outputPlacement !== "below"
+        ? undefined
+        : component.outputPlacement,
+    layout
   });
 }
 /** Drops headings that ended up with nothing under them. Group titles are
@@ -3001,6 +3398,59 @@ function pruneEmptyOutputHeadings(
   }
   return kept.reverse();
 }
+/** The first element of a printed item, marked as a question its signer fills
+ *  in during their turn (data-fs-owner / data-fs-okey / data-fs-cid). */
+function withOwnerAttributes(html: string, component: FormComponent): string {
+  if (!component.owner) {
+    return html;
+  }
+  const attrs = ` data-fs-owner="${escapeHtml(component.owner)}" data-fs-okey="${escapeHtml(
+    component.key
+  )}" data-fs-cid="${escapeHtml(component.id)}"`;
+  return html.replace(/^(\s*<[A-Za-z][A-Za-z0-9]*)/, `$1${attrs}`);
+}
+/** Fill from Prior in the document output (OLA-2096): the viewer's marks and
+ *  the "Started from ..." text of the section's baseline. */
+interface PriorOutput {
+  marks: PriorAnswerMarks;
+  sourceText: string;
+}
+/** A printed answer with its Fill from Prior mark: a word tag (it reads in
+ *  black and white) and, for an updated answer, "Previously: ..." under it.
+ *  A question/answer row gets both inside its answer cell, so every layout
+ *  (beside, above, inline, label under the line) keeps its grid; anything
+ *  else (a matrix, a custom template, a narrative) gets them on a line under
+ *  it. Classes only: printing ignores the screen's data-fs-prior styles. */
+function withPriorMark(html: string, mark: PriorAnswerMark): string {
+  const tag = `<span class="fsdoc-prior-tag fsdoc-prior-tag--${mark.state}">${escapeHtml(
+    PRIOR_TAG_LABELS[mark.state]
+  )}</span>`;
+  const previous =
+    mark.state === "updated" && mark.previous
+      ? `<span class="fsdoc-prior-previous">${escapeHtml(mark.previous)}</span>`
+      : "";
+  const markClass = `fsdoc-prior fsdoc-prior--${mark.state}`;
+  if (/^\s*<p class="fsdoc-row/.test(html) && /<\/span><\/p>\s*$/.test(html)) {
+    return html
+      .replace(/^(\s*<p class=")fsdoc-row/, `$1fsdoc-row ${markClass}`)
+      .replace(/<\/span><\/p>\s*$/, ` ${tag}${previous}</span></p>`);
+  }
+  return `<div class="${markClass}">${html}<p class="fsdoc-prior-note">${tag}${previous}</p></div>`;
+}
+/** The line on top of a section's output that says where the marked answers
+ *  came from and what the tags mean. */
+function priorLegendHtml(prior: PriorOutput): string {
+  const source = clean(prior.sourceText);
+  return `<p class="fsdoc-prior-legend"><strong class="fsdoc-prior-legend-title">Fill from Prior</strong> ${
+    source ? `Started from ${escapeHtml(source)}. ` : ""
+  }${escapeHtml(describePriorCounts(prior.marks))} <span class="fsdoc-prior-tag fsdoc-prior-tag--carried">${escapeHtml(
+    PRIOR_TAG_LABELS.carried
+  )}</span> unchanged, <span class="fsdoc-prior-tag fsdoc-prior-tag--updated">${escapeHtml(
+    PRIOR_TAG_LABELS.updated
+  )}</span> changed (the earlier answer is shown under it), <span class="fsdoc-prior-tag fsdoc-prior-tag--new">${escapeHtml(
+    PRIOR_TAG_LABELS.new
+  )}</span> not answered before.</p>`;
+}
 function resolveDocumentOutputHtml(
   definition: FormDefinition,
   data: JsonObject,
@@ -3010,7 +3460,9 @@ function resolveDocumentOutputHtml(
   onlyComponentId?: string,
   /** Designer only: where an item is left out, print a muted note saying
    *  why. Off for Preview mode, the PDF and every saved output. */
-  withNotes = false
+  withNotes = false,
+  /** Viewer (staff) only: Fill from Prior marks on the printed answers. */
+  prior: PriorOutput | null = null
 ): string {
   const sectionSwitchableByKey = buildSectionSwitchableMap(definition);
   const sectionVisibilityByKey = applySectionVisibilityLegacyFallback(
@@ -3082,6 +3534,29 @@ function resolveDocumentOutputHtml(
       if (!isComponentVisibleForSummary(component, data, componentsByKey)) {
         return isSpacer ? null : drop("hidden by a visibility rule");
       }
+      if (component.type === "signature") {
+        // Signing places (0.15.0) print as a box on a ruled line with their
+        // caption under it: what the signer signed (token context), or for a
+        // box that is an answer (not tracked, or signing style Simple) what
+        // was drawn or typed into it.
+        const answerBox =
+          !isSignerPlace(component) || signingStateOf(contextTokens).paper;
+        const answer = answerBox
+          ? placeAnswerOf(component, data[component.key])
+          : undefined;
+        if (
+          answer &&
+          !answer.image &&
+          !answer.typed &&
+          !clean(answer.text) &&
+          fieldOutputUnansweredOverride(component) === "hide"
+        ) {
+          return drop("unanswered (field setting)");
+        }
+        return content(
+          renderPlaceHtml(placeSpecOf(component), contextTokens, answer)
+        );
+      }
       if (isSpacer) {
         // A Spacer block prints as vertical space (it used to print nothing).
         return {
@@ -3113,7 +3588,8 @@ function resolveDocumentOutputHtml(
             component,
             simple,
             tokenValues,
-            unansweredOverride || outputStyle.outputUnanswered
+            unansweredOverride || outputStyle.outputUnanswered,
+            outputStyle.outputLayout
           );
           if (structured === "") {
             return drop(
@@ -3225,14 +3701,31 @@ function resolveDocumentOutputHtml(
   });
   const documentTitle = clean(definition.title).toLowerCase();
   const items: OutputItem[] = [];
+  // answer keys whose Fill from Prior mark is already printed
+  const priorMarked = new Set<string>();
   let lastSectionKey: string | null = null;
   orderComponentsBySection(definition.components).forEach((component) => {
     if (onlyComponentId && component.id !== onlyComponentId) {
       return;
     }
-    const item = renderComponent(component);
+    let item = renderComponent(component);
     if (!item) {
       return;
+    }
+    if (item.kind === "content" && component.owner) {
+      // a question its signer fills in during their turn: the turn finds it
+      // in the document preview by these attributes (printing ignores them)
+      item = { ...item, html: withOwnerAttributes(item.html, component) };
+    }
+    if (prior && item.kind === "content") {
+      // marks are keyed by answer: a repeat group's key for all its members,
+      // so only the first printed member carries the group's tag
+      const markKey = component.repeatGroup?.key || component.key;
+      const mark = prior.marks[markKey];
+      if (mark && !priorMarked.has(markKey)) {
+        priorMarked.add(markKey);
+        item = { ...item, html: withPriorMark(item.html, mark) };
+      }
     }
     const sectionKey = resolveComponentSectionKey(component);
     if (sectionKey !== lastSectionKey && !onlyComponentId) {
@@ -3276,15 +3769,16 @@ function resolveDocumentOutputHtml(
   if (!printed.some((item) => item.kind !== "space")) {
     return "";
   }
+  const legend = prior && priorMarked.size ? `${priorLegendHtml(prior)}\n` : "";
   return `<div class="fsdoc fsdoc--${outputStyle.outputLayout} fsdoc--${
     outputStyle.outputDensity
-  }">\n${printed.map((item) => item.html).join("\n")}\n</div>`;
+  }">\n${legend}${printed.map((item) => item.html).join("\n")}\n</div>`;
 }
 function hasMeaningfulHtml(value: string): boolean {
   if (!clean(value)) {
     return false;
   }
-  if (/<(img|svg|canvas|table|figure|ul|ol|dl)\b/i.test(value)) {
+  if (/<(img|svg|canvas|table|figure|ul|ol|dl)\b|fs-page-break/i.test(value)) {
     return true;
   }
   const withoutTags = value
@@ -3839,6 +4333,27 @@ function buildPrintDocumentHtml(
                   fullWidth: true
                 }
               : undefined;
+          }
+          if (
+            component.type === "signature" &&
+            isSignerPlace(component) &&
+            !signingStateOf(contextTokens).paper
+          ) {
+            // a signer's place: what the signer signed (token context)
+            const placeHtml = renderPlaceHtml(
+              placeSpecOf(component),
+              contextTokens
+            );
+            return {
+              html: placeHtml,
+              sectionColumn: resolvePrintSectionColumn(component),
+              span: clamp(
+                component.columnSpan || defaultColumnSpan(component.type),
+                1,
+                12
+              ),
+              fullWidth: false
+            };
           }
           if (component.type === "signature") {
             const signature = parseSignatureValue(data[component.key]);
@@ -4599,7 +5114,7 @@ type GapDropPayload =
   | {
       kind: "new";
       fieldType: FieldType;
-      blockStylePreset?: FormComponent["blockStyle"];
+      blockStylePreset?: PalettePreset;
     }
   | { kind: "system"; templateType: SystemTemplateType }
   | { kind: "layout"; layoutType: LayoutTemplateType }
@@ -4622,9 +5137,7 @@ function parseGapDragPayload(
       return {
         kind: "new",
         fieldType: typePart as FieldType,
-        blockStylePreset: BLOCK_STYLE_SET.has(presetPart as any)
-          ? (presetPart as FormComponent["blockStyle"])
-          : undefined
+        blockStylePreset: parsePalettePreset(presetPart)
       };
     }
   }
@@ -5515,7 +6028,9 @@ function isTrackableSectionSummaryComponent(component: FormComponent): boolean {
   return (
     component.type !== "systemDatagrid2" &&
     component.type !== "total" &&
-    component.type !== "contentBlock"
+    component.type !== "contentBlock" &&
+    // a signer's place is signed, not answered
+    !isSignerPlace(component)
   );
 }
 function buildSectionSwitchableMap(
@@ -5696,7 +6211,9 @@ function normalizeBuilderOptions(value: any): BuilderOptions {
     fillMode: clean(value?.fillMode).toLowerCase() === "wizard" ? "wizard" : "scroll",
     outputLayout: (() => {
       const layout = clean(value?.outputLayout).toLowerCase();
-      return layout === "above" || layout === "inline" ? layout : "beside";
+      return layout === "above" || layout === "below" || layout === "inline"
+        ? layout
+        : "beside";
     })(),
     outputDensity: (() => {
       const density = clean(value?.outputDensity).toLowerCase();
@@ -6086,15 +6603,39 @@ function normalizeComponent(item: any, index: number): FormComponent {
     );
     return Object.keys(map).length ? map : undefined;
   })();
+  // Signing places (0.15.0): a signature with a signer is a place of that
+  // signer; required only means something for initials.
+  const signer =
+    type === "signature" ? normalizeSignerKey(item?.signer) : undefined;
+  const signPart: SignPart | undefined = signer
+    ? normalizeSignPart(item?.signPart) || "signature"
+    : undefined;
+  const placeNo =
+    signPart === "initials"
+      ? Math.max(1, Math.floor(Number(item?.placeNo) || 1))
+      : undefined;
+  // "Filled in by" a signer (0.16.0): simple questions outside repeat groups,
+  // and never together with Staff only (Staff only wins).
+  const owner =
+    canHaveOwner({ type, repeatGroup }) && !toBoolean(item?.staffOnly)
+      ? normalizeSignerKey(item?.owner)
+      : undefined;
   return {
     id: clean(item?.id) || `cmp_${index + 1}_${key}`,
     key,
     label,
     type,
     required:
-      type === "total" || type === "systemDatagrid2" || type === "contentBlock"
+      type === "total" ||
+      type === "systemDatagrid2" ||
+      type === "contentBlock" ||
+      (signer && signPart !== "initials")
         ? false
         : toBoolean(item?.required),
+    signer,
+    signPart: signPart === "signature" ? undefined : signPart,
+    placeNo,
+    owner,
     staffOnly: toBoolean(item?.staffOnly) ? true : undefined,
     description:
       item?.description == null ? undefined : String(item?.description),
@@ -6138,12 +6679,7 @@ function normalizeComponent(item: any, index: number): FormComponent {
     textFormat,
     blockStyle,
     outputSpaceBefore: resolveOutputSpace(item?.outputSpaceBefore),
-    outputPlacement: (() => {
-      const placement = clean(item?.outputPlacement).toLowerCase();
-      return placement === "under" || placement === "beside"
-        ? (placement as "under" | "beside")
-        : undefined;
-    })(),
+    outputPlacement: resolveOutputPlacement(item?.outputPlacement),
     outputUnanswered: (() => {
       const unanswered = clean(item?.outputUnanswered).toLowerCase();
       return unanswered === "dash" || unanswered === "hide"
@@ -6324,6 +6860,23 @@ function pickAnswers(data: JsonObject, keys: string[]): JsonObject {
   });
   return picked;
 }
+/** The answers with these keys put back as stored (a stored key that is absent
+ *  stays absent). */
+function keepStoredAnswers(
+  data: JsonObject,
+  stored: JsonObject,
+  keys: string[]
+): JsonObject {
+  const next: JsonObject = { ...data };
+  keys.forEach((key) => {
+    if (Object.prototype.hasOwnProperty.call(stored, key)) {
+      next[key] = stored[key];
+    } else {
+      delete next[key];
+    }
+  });
+  return next;
+}
 /** Client audience: the answers written back are the client's answers plus the
  *  stored staff-only answers, exactly as they arrived. */
 function withProtectedAnswers(
@@ -6353,17 +6906,37 @@ interface FieldManifestEntry {
   section?: string;
   sectionOrder?: number;
   systemTemplateType?: string;
+  signer?: string;
+  signPart?: string;
+  placeNo?: number;
+  owner?: string;
 }
 function buildFieldsManifest(definition: FormDefinition): FieldManifestEntry[] {
   return (definition.components || [])
     .filter((component) => clean(component.key))
     .map((component) => {
+      // A signer's place is never an answer: the server's required-answer
+      // count (TemplateField.IsRequired) must not see it. Its own required
+      // (initials) stays on the component, where the signing turn reads it.
+      // A question a signer fills in during their turn is checked when that
+      // signer finishes, not when the document is sent for signature.
+      const place = isSignerPlace(component);
       const entry: FieldManifestEntry = {
         key: component.key,
         type: String(component.type || ""),
         label: component.label == null ? "" : String(component.label),
-        required: component.required === true
+        required: component.required === true && !place && !component.owner
       };
+      if (component.owner) {
+        entry.owner = component.owner;
+      }
+      if (place) {
+        entry.signer = component.signer;
+        entry.signPart = component.signPart || "signature";
+        if (component.placeNo) {
+          entry.placeNo = component.placeNo;
+        }
+      }
       if (component.staffOnly === true) {
         entry.staffOnly = true;
       }
@@ -6941,7 +7514,18 @@ function buildContentBlockTokens(
   }
   return buildTokenScope(definition, data, tokenContext);
 }
-const NO_SECTION_STATS: ReturnType<typeof buildSectionStats> = Object.freeze({});
+/** One section's counts, as the section headers and the wizard read them. */
+interface SectionStats {
+  reqTotal: number;
+  reqDone: number;
+  prefilled: number;
+  fields: number;
+  completed: number;
+  /** Fill from Prior (staff fill form): answers carried forward / updated. */
+  carried: number;
+  updated: number;
+}
+const NO_SECTION_STATS: Record<string, SectionStats> = Object.freeze({});
 /** The counts the section headers and the wizard read, per section key. */
 function buildSectionStats(
   summaries: Array<{
@@ -6951,34 +7535,20 @@ function buildSectionStats(
     prefilledCount: number;
     trackableCount: number;
     completedCount: number;
+    priorCarriedCount: number;
+    priorUpdatedCount: number;
   }>
-): Record<
-  string,
-  {
-    reqTotal: number;
-    reqDone: number;
-    prefilled: number;
-    fields: number;
-    completed: number;
-  }
-> {
-  const map: Record<
-    string,
-    {
-      reqTotal: number;
-      reqDone: number;
-      prefilled: number;
-      fields: number;
-      completed: number;
-    }
-  > = {};
+): Record<string, SectionStats> {
+  const map: Record<string, SectionStats> = {};
   summaries.forEach((section) => {
     map[section.key] = {
       reqTotal: section.requiredCount,
       reqDone: section.requiredCompleteCount,
       prefilled: section.prefilledCount,
       fields: section.trackableCount,
-      completed: section.completedCount
+      completed: section.completedCount,
+      carried: section.priorCarriedCount,
+      updated: section.priorUpdatedCount
     };
   });
   return map;
@@ -7392,8 +7962,14 @@ function appendComponentToSchemaContainer(
   const condition = ignoreVisibility
     ? null
     : buildCondition(component.visibility, componentsByKey);
+  // A signer's place is never an answer the form asks for (its "required"
+  // belongs to the signing turn), and neither is a question a signer fills in
+  // during their turn (checked when that signer finishes).
   const isRequirable =
-    component.type !== "systemDatagrid2" && component.type !== "contentBlock";
+    component.type !== "systemDatagrid2" &&
+    component.type !== "contentBlock" &&
+    !isSignerPlace(component) &&
+    !component.owner;
   if (!condition) {
     properties[component.key] = fieldSchema;
     if (component.required && isRequirable) {
@@ -7540,7 +8116,10 @@ function buildRepeatGroupLayoutGrid(components: FormComponent[]): JsonObject {
 }
 function buildUiSchema(
   definition: FormDefinition,
-  lockNonStaffOnly = false
+  lockNonStaffOnly = false,
+  /** Extra questions shown locked (client fill mode: the questions another
+   *  signer fills in during their turn). */
+  extraLockedIds: Set<string> | null = null
 ): JsonObject {
   const uiSchema: JsonObject = {};
   // lockClientAnswers: every question that is not staff only gets the locked
@@ -7556,6 +8135,8 @@ function buildUiSchema(
         )
         .map((component) => component.id)
     );
+  } else if (extraLockedIds && extraLockedIds.size) {
+    lockedIds = extraLockedIds;
   }
   const groupedComponents: Record<
     string,
@@ -7762,7 +8343,7 @@ function buildUiSchema(
       }
     }
     if (component.type === "signature") {
-      fieldUi["ui:widget"] = "signatureCanvas";
+      applySignatureUi(component, fieldUi);
     }
     if (component.type === "contentBlock") {
       fieldUi["ui:widget"] = "contentBlock";
@@ -7871,7 +8452,7 @@ function buildUiSchema(
         }
       }
       if (component.type === "signature") {
-        fieldUi["ui:widget"] = "signatureCanvas";
+        applySignatureUi(component, fieldUi);
       }
       const fieldClassNames = buildFieldClassNames(component, lockedIds);
       if (fieldClassNames) {
@@ -8305,6 +8886,137 @@ function parseSignatureValue(raw: unknown): {
 function toSignatureDrawValue(dataUrl: string): string {
   return dataUrl ? `${SIGNATURE_DRAW_PREFIX}${dataUrl}` : "";
 }
+/** A signature component in the fill form: a signer's place shows what its
+ *  signer signed (signerPlace); a box that is not tracked keeps the draw /
+ *  type pad that stores the signature in the answers. */
+const SIGN_PART_KEY_BASE: Record<SignPart, string> = {
+  signature: "signature",
+  initials: "initials",
+  date: "date_signed",
+  name: "printed_name",
+  title: "signer_title"
+};
+const SIGN_PART_SPAN: Record<SignPart, number> = {
+  signature: 6,
+  initials: 4,
+  date: 4,
+  name: 6,
+  title: 4
+};
+/** A new signature from the toolbox becomes a place of the signer picked
+ *  under "Placing for" (or a box not tracked when that is "Anyone"). */
+function withSigningDefaults(
+  component: FormComponent,
+  preset: PalettePreset | undefined,
+  placingFor: string,
+  components: FormComponent[],
+  snap: boolean
+): FormComponent {
+  if (component.type === "contentBlock") {
+    // A client data item (0.16.0): a text block that prints the label and the
+    // client's value. It fills itself and is never an answer.
+    const data = parseClientDataPreset(preset);
+    return data
+      ? {
+          ...component,
+          key: makeUniqueKey(
+            `${data.tokenKey.replace(/[^A-Za-z0-9_]/g, "_")}_text`,
+            components
+          ),
+          label: data.label,
+          hideLabel: true,
+          blockStyle: "paragraph",
+          contentText: `<p><strong>${escapeHtml(data.label)}:</strong> {${
+            data.tokenKey
+          }}</p>`
+        }
+      : component;
+  }
+  if (component.type !== "signature") {
+    // "Placing for" a signer also decides who fills in a new simple question
+    // (as on the PDF form designer): that signer, during their turn.
+    const owner = normalizeSignerKey(placingFor);
+    return owner && canHaveOwner(component) ? { ...component, owner } : component;
+  }
+  const place = newPlaceProps(
+    normalizeSignPart(preset) || "signature",
+    placingFor,
+    components
+  );
+  const part: SignPart = place.signPart || "signature";
+  return {
+    ...component,
+    key: makeUniqueKey(SIGN_PART_KEY_BASE[part], components),
+    label: place.label,
+    required: place.required,
+    signer: place.signer,
+    signPart: part === "signature" ? undefined : part,
+    placeNo: place.placeNo,
+    columnSpan: snapColumnSpan(SIGN_PART_SPAN[part], snap)
+  };
+}
+function applySignatureUi(component: FormComponent, fieldUi: JsonObject): void {
+  if (!isSignerPlace(component)) {
+    fieldUi["ui:widget"] = "signatureCanvas";
+    return;
+  }
+  fieldUi["ui:widget"] = "signerPlace";
+  fieldUi["ui:options"] = {
+    ...(fieldUi["ui:options"] || {}),
+    label: false,
+    fsPlace: placeSpecOf(component)
+  };
+}
+/** What a box that is an ordinary answer holds (signing style Simple, or a
+ *  signature box not tracked), for the place renderer. */
+function placeAnswerOf(component: FormComponent, raw: unknown): PlaceAnswer {
+  const part = component.signer ? component.signPart || "signature" : "signature";
+  if (part !== "signature" && part !== "initials") {
+    return { text: stringifyTokenValue(raw) };
+  }
+  const value = parseSignatureValue(raw);
+  return { image: clean(value.drawDataUrl), typed: clean(value.typedName) };
+}
+/** RJSF widget of a signer's place. Signing style Simple turns the place into
+ *  an ordinary answer box (draw / type, or a text line) stored under the
+ *  component key; otherwise it only shows what the signer signed, never
+ *  writing anything to the answers. */
+function SignerPlaceWidget(props: any): ReactElement {
+  const signing = useContext(FsSigningContext);
+  const spec = props?.options?.fsPlace as
+    | ReturnType<typeof placeSpecOf>
+    | undefined;
+  const paper = signingStateOf(signing.tokens).paper;
+  if (!spec) {
+    return <SignatureWidget {...props} />;
+  }
+  if (!paper) {
+    return <SignerPlaceField spec={spec} />;
+  }
+  const caption = spec.label || PART_LABEL[spec.part];
+  const ink = spec.part === "signature" || spec.part === "initials";
+  return (
+    <div
+      className={`fs-place-paper fs-place--${spec.part} fs-signer--${
+        signerKindOfKey(spec.signer) || "anyone"
+      }`}
+    >
+      {ink ? (
+        <SignatureWidget {...props} />
+      ) : (
+        <input
+          className="form-control"
+          type="text"
+          value={str(props?.value)}
+          aria-label={caption}
+          disabled={Boolean(props?.disabled || props?.readonly)}
+          onChange={(event) => props?.onChange?.(event.target.value)}
+        />
+      )}
+      <div className="fs-place__label">{caption}</div>
+    </div>
+  );
+}
 function toSignatureTypedValue(name: string): string {
   return name ? `${SIGNATURE_TYPED_PREFIX}${name}` : "";
 }
@@ -8632,21 +9344,57 @@ function StableTextareaWidget(props: any): ReactElement {
 // Only content blocks and section headers read them, through this context.
 interface FsLiveValues {
   contentBlockTokens?: Record<string, string>;
-  sectionStatsByKey?: Record<
-    string,
-    {
-      reqTotal: number;
-      reqDone: number;
-      prefilled: number;
-      fields: number;
-      completed: number;
-    }
-  >;
+  sectionStatsByKey?: Record<string, SectionStats>;
   activeSectionKey?: string;
+  /** Fill from Prior: the answer keys the banner's filter keeps shown. */
+  priorFilterKeys?: ReadonlySet<string>;
 }
 const FsLiveContext = createContext<FsLiveValues | null>(null);
+/** Fill from Prior (staff fill form only): the marks, read by FsFieldTemplate.
+ *  Its own context, whose value only changes when a mark changes, so the
+ *  fields do not redraw on every keystroke. */
+interface FsPriorValues {
+  /** RJSF's id for a top-level field is this prefix + its key. */
+  fieldIdPrefix: string;
+  marks: PriorAnswerMarks;
+}
+const FsPriorContext = createContext<FsPriorValues | null>(null);
+/** 0.17.0, designer canvas only: a text block edited right on the form. */
+interface FsInlineTextValues {
+  /** key of the text block being edited on the canvas; "" = none */
+  editingKey: string;
+  caretPoint: { dx: number; dy: number } | null;
+  start: (key: string, caretPoint?: { dx: number; dy: number } | null) => void;
+  stop: () => void;
+  expand: (key: string) => void;
+  change: (key: string, next: string) => void;
+}
+const FsInlineTextContext = createContext<FsInlineTextValues | null>(null);
+const EXPAND_ICON = (
+  <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true">
+    <path
+      d="M9.5 2.5h4v4M6.5 13.5h-4v-4M13.5 2.5 9 7M2.5 13.5 7 9"
+      stroke="currentColor"
+      strokeWidth="1.5"
+      fill="none"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+    />
+  </svg>
+);
+/** The key of a top-level field from its RJSF widget props. */
+function widgetFieldKey(props: any): string {
+  const name = str(props?.name);
+  if (name) {
+    return name;
+  }
+  const id = str(props?.id);
+  const at = id.lastIndexOf("_root_");
+  return at >= 0 ? id.slice(at + 6) : id;
+}
 function ContentBlockWidget(props: any): ReactElement {
   const live = useContext(FsLiveContext);
+  const inlineText = useContext(FsInlineTextContext);
   const options = (props?.options || {}) as {
     contentText?: unknown;
     blockStyle?: unknown;
@@ -8666,6 +9414,16 @@ function ContentBlockWidget(props: any): ReactElement {
       <div
         id={props?.id}
         className="rjsf-builder__content-block rjsf-builder__content-block--spacer"
+        aria-hidden="true"
+      />
+    );
+  }
+  if (blockStyle === "pageBreak") {
+    // Invisible when filling in; the designer shows a dashed "Page break" bar.
+    return (
+      <div
+        id={props?.id}
+        className="rjsf-builder__content-block rjsf-builder__content-block--pagebreak"
         aria-hidden="true"
       />
     );
@@ -8693,16 +9451,77 @@ function ContentBlockWidget(props: any): ReactElement {
       | null) ||
     undefined;
   const contentText = str(options.contentText);
+  // Designer canvas (0.17.0): double-click a text block to edit it where it
+  // sits, at the width it prints; Edit text on the block does the same.
+  const fieldKey = widgetFieldKey(props);
+  const canEditHere = Boolean(
+    inlineText && formContext?.previewReorderEnabled && fieldKey
+  );
+  if (canEditHere && inlineText && inlineText.editingKey === fieldKey) {
+    return (
+      <div
+        id={props?.id}
+        className="rjsf-builder__content-block-editing"
+        onMouseDown={(event) => event.stopPropagation()}
+      >
+        <RichTemplateEditor
+          variant="inline"
+          value={contentText}
+          ariaLabel="Text block text"
+          placeholder="Write the text shown on the form. Use H / h for a header or subheader, or format selected text."
+          autoFocus
+          caretPoint={inlineText.caretPoint}
+          surfaceClassName={`rjsf-builder__content-block${styleClass}`}
+          onChange={(next) => inlineText.change(fieldKey, next)}
+          onEscape={inlineText.stop}
+          toolbarEnd={
+            <Fragment>
+              <button
+                type="button"
+                className="rjsf-builder__rich-tool rjsf-builder__rich-tool--icon"
+                title="Expand: edit in a large window"
+                aria-label="Expand: edit in a large window"
+                onClick={() => inlineText.expand(fieldKey)}
+              >
+                {EXPAND_ICON}
+              </button>
+              <button
+                type="button"
+                className="rjsf-builder__rich-done"
+                onClick={inlineText.stop}
+              >
+                Done
+              </button>
+            </Fragment>
+          }
+        />
+        <div className="rjsf-builder__rich-inline-hint">
+          Editing on the form. The toolbar stays here while you scroll. Esc or
+          Done to finish.
+        </div>
+      </div>
+    );
+  }
+  const startHere = canEditHere
+    ? (event: { clientX: number; clientY: number; currentTarget: HTMLElement }) => {
+        const box = event.currentTarget.getBoundingClientRect();
+        inlineText?.start(fieldKey, {
+          dx: event.clientX - box.left,
+          dy: event.clientY - box.top
+        });
+      }
+    : undefined;
   if (!clean(contentText)) {
     if (formContext?.previewReorderEnabled) {
       return (
         <div
           id={props?.id}
           className={`rjsf-builder__content-block rjsf-builder__content-block--empty${styleClass}`}
+          onDoubleClick={startHere}
         >
           {blockStyle === "heading1" || blockStyle === "heading2"
-            ? "Heading: add text in the Properties panel."
-            : "Text block: add text in the Properties panel."}
+            ? "Heading: double-click to add text."
+            : "Text block: double-click to add text."}
         </div>
       );
     }
@@ -8719,7 +9538,10 @@ function ContentBlockWidget(props: any): ReactElement {
   return (
     <div
       id={props?.id}
-      className={`rjsf-builder__content-block${styleClass}`}
+      className={`rjsf-builder__content-block${styleClass}${
+        canEditHere ? " rjsf-builder__content-block--editable" : ""
+      }`}
+      onDoubleClick={startHere}
       dangerouslySetInnerHTML={htmlProp(html)}
     />
   );
@@ -9670,6 +10492,8 @@ function ObjectTemplate(props: any): ReactElement {
         sectionCollapsible?: boolean;
         sectionCollapsedByDefault?: boolean;
         columnSpan?: number;
+        /** "Filled in by" a signer during their turn (0.16.0). */
+        owner?: string;
       }
     >;
     previewReorderEnabled?: boolean;
@@ -9692,7 +10516,7 @@ function ObjectTemplate(props: any): ReactElement {
       targetKey?: string,
       placement?: DropPlacement,
       sectionColumn?: number,
-      blockStylePreset?: FormComponent["blockStyle"]
+      blockStylePreset?: PalettePreset
     ) => void;
     onPreviewDropSystemTemplate?: (
       templateType: SystemTemplateType,
@@ -9727,20 +10551,17 @@ function ObjectTemplate(props: any): ReactElement {
     onPreviewOpenDataGridSettings?: (key: string) => void;
     previewScrollToSectionKey?: string;
     previewScrollRequest?: number;
-    sectionStatsByKey?: Record<
-      string,
-      {
-        reqTotal: number;
-        reqDone: number;
-        prefilled: number;
-        fields: number;
-        completed: number;
-      }
-    >;
+    sectionStatsByKey?: Record<string, SectionStats>;
     activeSectionKey?: string;
     onActiveSectionChange?: (sectionKey: string) => void;
     /** Designer canvas only: powers the selected-field action toolbar. */
-    onPreviewFieldAction?: (action: "duplicate" | "copy" | "delete") => void;
+    onPreviewFieldAction?: (
+      action: "duplicate" | "copy" | "delete" | "editText"
+    ) => void;
+    /** Designer canvas only (0.17.0): text blocks that can be edited on the
+     *  form, and the one being edited now. */
+    editableTextKeys?: Record<string, boolean>;
+    inlineTextKey?: string;
     /** Designer canvas only (0.12.0): per-field problems, rule sentence and
      *  "controls N fields" (keyed by component key), and which fields are the
      *  sources / dependants of the selected field. */
@@ -9791,6 +10612,11 @@ function ObjectTemplate(props: any): ReactElement {
     const legacyIdSchemaId = clean(props?.idSchema?.$id).toLowerCase();
     return legacyIdSchemaId === rootId || legacyIdSchemaId === "root";
   })();
+  // Fill from Prior (staff viewer): the banner filter hides root-level fields
+  // whose answer key it does not keep (repeat-group rows reuse member keys).
+  const priorFilterKeys = isRootObjectTemplate
+    ? live?.priorFilterKeys
+    : undefined;
   const reorderEnabled =
     Boolean(formContext.previewReorderEnabled) && isRootObjectTemplate;
   const resizeEnabled =
@@ -10253,9 +11079,7 @@ function ObjectTemplate(props: any): ReactElement {
           targetKey,
           placement,
           sectionColumn,
-          BLOCK_STYLE_SET.has(newFieldPreset as any)
-            ? (newFieldPreset as FormComponent["blockStyle"])
-            : undefined
+          parsePalettePreset(newFieldPreset)
         );
         setDragOverKey(null);
         setDragOverSlot(null);
@@ -10528,10 +11352,23 @@ function ObjectTemplate(props: any): ReactElement {
         previewBadgeMetaByKey[itemKey]?.hasVisibilityRules &&
           !insight?.ruleSentence
       );
+      // "Filled in by" a signer (0.16.0): the signing turn finds the question
+      // by these attributes; the chip says who fills it in.
+      const itemMeta = formContext.componentMetaByKey?.[itemKey];
+      const itemOwner = itemMeta?.owner || "";
       return (
         <div
           key={`${itemKey || item.name}_wrap`}
+          data-fs-owner={itemOwner || undefined}
+          data-fs-okey={itemOwner ? itemKey : undefined}
+          data-fs-cid={itemOwner ? itemMeta?.id : undefined}
           className={`rjsf-builder__col${
+            itemOwner
+              ? ` rjsf-builder__col--owned fs-signer--${
+                  signerKindOfKey(itemOwner) || "other"
+                }`
+              : ""
+          }${
             isReorderable ? " rjsf-builder__col--draggable" : ""
           }${dragOverKey === itemKey ? " rjsf-builder__col--drag-over" : ""}${
             draftSpan !== null ? " rjsf-builder__col--resizing" : ""
@@ -10539,6 +11376,10 @@ function ObjectTemplate(props: any): ReactElement {
             insightProblems.length ? " rjsf-builder__col--problem" : ""
           }${
             relation ? ` rjsf-builder__col--${relation}` : ""
+          }${
+            priorFilterKeys && !priorFilterKeys.has(itemKey)
+              ? " rjsf-builder__col--prior-filtered"
+              : ""
           }`}
           data-fs-key={reorderEnabled ? itemKey : undefined}
           data-fs-relation={relation}
@@ -10657,9 +11498,24 @@ function ObjectTemplate(props: any): ReactElement {
           ) : null}{" "}
           {isSelected &&
           reorderEnabled &&
+          formContext.inlineTextKey !== itemKey &&
           typeof formContext.onPreviewFieldAction === "function" ? (
             <div className="rjsf-builder__col-actions">
               {" "}
+              {formContext.editableTextKeys?.[itemKey] ? (
+                <button
+                  type="button"
+                  className="rjsf-builder__col-action rjsf-builder__col-action--text"
+                  title="Edit the text right here on the form (or double-click it)"
+                  onMouseDown={(event) => event.stopPropagation()}
+                  onClick={(event) => {
+                    event.stopPropagation();
+                    formContext.onPreviewFieldAction?.("editText");
+                  }}
+                >
+                  Edit text
+                </button>
+              ) : null}{" "}
               <button
                 type="button"
                 className="rjsf-builder__col-action"
@@ -10779,6 +11635,11 @@ function ObjectTemplate(props: any): ReactElement {
               {designerWidthName(draftSpan)}
             </div>
           ) : null}{" "}
+          {itemOwner ? (
+            <span className="rjsf-builder__owner-chip" data-fs-owner-chip="">
+              {`Filled in by ${signerTitle(itemOwner)}`}
+            </span>
+          ) : null}
           {item.content}{" "}
           {hasInsightChips || relation ? (
             <div className="rjsf-builder__rule-chips" data-fs-rule-chips="">
@@ -10867,9 +11728,11 @@ function ObjectTemplate(props: any): ReactElement {
                     {FIELD_TYPES.filter(
                       (entry) =>
                         entry.type !== "systemDatagrid2" &&
-                        entry.label
-                          .toLowerCase()
-                          .includes(insertSearch.trim().toLowerCase())
+                        toolMatches(
+                          insertSearch,
+                          entry.label,
+                          ...(FIELD_TOOL_META[entry.type]?.aliases || [])
+                        )
                     ).map((entry) => (
                       <button
                         key={entry.type}
@@ -10913,6 +11776,7 @@ function ObjectTemplate(props: any): ReactElement {
       onPreviewOpenDataGridSettings,
       previewBadgeMetaByKey,
       previewDataGridKeys,
+      priorFilterKeys,
       reorderEnabled,
       reorderableKeys,
       resizeEnabled,
@@ -11016,6 +11880,15 @@ function ObjectTemplate(props: any): ReactElement {
           isRootObjectTemplate &&
           Boolean(activeSectionKey) &&
           activeSectionKey === section.key;
+        // Fill from Prior filter: a section with no kept field goes too (not in
+        // wizard mode, where the active section is the whole page).
+        const sectionPriorFiltered = Boolean(
+          priorFilterKeys &&
+            !wizard &&
+            !section.items.some((item: any) =>
+              priorFilterKeys.has(str(item?.previewKey || item?.name))
+            )
+        );
         const gapKey = `__gap__${section.key}`;
         const gapZonesEnabled = Boolean(
           isRootObjectTemplate && onPreviewGapDrop && !wizard
@@ -11077,6 +11950,8 @@ function ObjectTemplate(props: any): ReactElement {
               wizard && section.key !== wizardActiveKey
                 ? " rjsf-builder__section--wizard-hidden"
                 : ""
+            }${
+              sectionPriorFiltered ? " rjsf-builder__section--prior-filtered" : ""
             }`}
           >
             {" "}
@@ -11116,6 +11991,12 @@ function ObjectTemplate(props: any): ReactElement {
                       }`,
                       sectionStats.prefilled > 0
                         ? `${sectionStats.prefilled} prefilled from chart`
+                        : "",
+                      sectionStats.carried > 0
+                        ? `${sectionStats.carried} carried forward`
+                        : "",
+                      sectionStats.updated > 0
+                        ? `${sectionStats.updated} updated`
                         : "",
                       sectionStats.fields > 0 && sectionStats.completed === 0
                         ? "not started"
@@ -11634,7 +12515,110 @@ function ObjectTemplate(props: any): ReactElement {
     </div>
   );
 }
+const RJSF_FIELD_TEMPLATE = getDefaultRegistry().templates.FieldTemplate as (
+  props: any
+) => ReactElement;
+/** Fields whose prior tag goes on its own line: no direct label to sit after
+ *  (the same cases as the "Staff only" block marker). */
+function isPriorTagOnOwnLine(classes: string[], labelShown: boolean): boolean {
+  return (
+    !labelShown ||
+    classes.includes("rjsf-field-boolean") ||
+    classes.includes("rjsf-builder__field-label-hidden") ||
+    classes.includes("rjsf-builder__field--matrix") ||
+    (classes.includes("rjsf-field-array") &&
+      !classes.includes("rjsf-builder__field--choice-multi"))
+  );
+}
+/**
+ * RJSF's FieldTemplate, plus the Fill from Prior marks (0.14.0) on the staff
+ * fill form: data-fs-prior on the field wrapper, the tag after the question
+ * label (after a "Staff only" tag; on its own line for fields without a
+ * direct label) and "Previously: ..." under an updated answer. Everywhere
+ * else (no FsPriorContext) it is RJSF's own template. While the context is
+ * there, every field renders this same markup, marked or not, so a mark that
+ * appears while typing never remounts the input.
+ */
+function FsFieldTemplate(props: any): ReactElement {
+  const prior = useContext(FsPriorContext);
+  if (
+    !prior ||
+    props.hidden ||
+    ADDITIONAL_PROPERTY_FLAG in (props.schema || {})
+  ) {
+    return <RJSF_FIELD_TEMPLATE {...props} />;
+  }
+  const {
+    id,
+    label,
+    children,
+    errors,
+    help,
+    description,
+    required,
+    displayLabel,
+    uiSchema,
+    classNames,
+    style,
+    hideError,
+    rawErrors
+  } = props;
+  const fieldId = str(id);
+  const mark = fieldId.startsWith(prior.fieldIdPrefix)
+    ? prior.marks[fieldId.slice(prior.fieldIdPrefix.length)]
+    : undefined;
+  const classes = str(classNames).split(/\s+/);
+  const labelShown = Boolean(
+    displayLabel && getUiOptions(uiSchema).widget !== "checkbox" && label
+  );
+  const ownLine = Boolean(mark) && isPriorTagOnOwnLine(classes, labelShown);
+  const staffTag =
+    mark && !ownLine && classes.includes("rjsf-builder__field--staff-only");
+  const tag = mark ? (
+    <span
+      className={`rjsf-builder__prior-tag${
+        ownLine ? " rjsf-builder__prior-tag--own-line" : ""
+      }`}
+    >
+      {PRIOR_TAG_LABELS[mark.state]}
+    </span>
+  ) : null;
+  return (
+    <div
+      className={`form-group ${str(classNames)}${
+        !hideError && rawErrors?.length ? " has-error has-danger" : ""
+      }`.trim()}
+      style={style}
+      data-fs-prior={mark?.state}
+    >
+      {ownLine ? tag : null}
+      {labelShown ? (
+        <label
+          className={`control-label${
+            staffTag ? " rjsf-builder__label--staff-tag" : ""
+          }`}
+          htmlFor={id}
+        >
+          {label}
+          {required ? <span className="required">*</span> : null}
+          {staffTag ? (
+            <span className="rjsf-builder__staff-tag">Staff only</span>
+          ) : null}
+          {ownLine ? null : tag}
+        </label>
+      ) : null}
+      {displayLabel && description ? description : null}
+      {children}
+      {errors}
+      {help}
+      {mark?.state === "updated" ? (
+        <div className="rjsf-builder__prior-previous">{mark.previous}</div>
+      ) : null}
+    </div>
+  );
+}
 const FORM_TEMPLATES = {
+  FieldTemplate: FsFieldTemplate,
   ObjectFieldTemplate: ObjectTemplate,
   ArrayFieldTemplate,
   ArrayFieldItemTemplate
@@ -11695,6 +12679,181 @@ interface RichTemplateEditorProps {
   onChange: (next: string) => void;
   ariaLabel?: string;
   placeholder?: string;
+  /** 0.17.0: "inline" = a text block edited on the canvas (toolbar pinned to
+   *  the top of the scrolling preview), "window" = the large Edit text window
+   *  (the text on a page at print width). Default: the small panel editor. */
+  variant?: "panel" | "inline" | "window";
+  /** Buttons at the right end of the toolbar (inline: Expand and Done). */
+  toolbarEnd?: ReactNode;
+  /** Focus the text on mount; with caretPoint, put the caret where the
+   *  double-click was (offset from the block's top-left corner). */
+  autoFocus?: boolean;
+  caretPoint?: { dx: number; dy: number } | null;
+  onEscape?: () => void;
+  /** Extra classes on the editable surface (inline: the block's own text
+   *  classes, so it looks as it prints). */
+  surfaceClassName?: string;
+}
+type RichAlign = "left" | "center" | "right" | "justify";
+const RICH_ALIGN_TOOLS: Array<{
+  align: RichAlign;
+  command: string;
+  key: string;
+  title: string;
+  path: string;
+}> = [
+  { align: "left", command: "justifyLeft", key: "l", title: "Align left (Ctrl+L)", path: "M2 3.5h12M2 6.5h8M2 9.5h12M2 12.5h8" },
+  { align: "center", command: "justifyCenter", key: "e", title: "Center (Ctrl+E)", path: "M2 3.5h12M4 6.5h8M2 9.5h12M4 12.5h8" },
+  { align: "right", command: "justifyRight", key: "r", title: "Align right (Ctrl+R)", path: "M2 3.5h12M6 6.5h8M2 9.5h12M6 12.5h8" },
+  { align: "justify", command: "justifyFull", key: "j", title: "Justify (Ctrl+J)", path: "M2 3.5h12M2 6.5h12M2 9.5h12M2 12.5h12" }
+];
+/** The alignment of the paragraph (or heading, list item, cell) the caret is
+ *  in, as the browser shows it. */
+function richCurrentAlign(editor: HTMLElement | null): RichAlign {
+  const selection = window.getSelection();
+  if (!editor || !selection || selection.rangeCount === 0) {
+    return "left";
+  }
+  const anchor = selection.anchorNode;
+  let element: Element | null =
+    anchor instanceof Element ? anchor : anchor?.parentElement || null;
+  if (!element || !editor.contains(element)) {
+    return "left";
+  }
+  while (
+    element &&
+    element !== editor &&
+    getComputedStyle(element).display.indexOf("inline") === 0
+  ) {
+    element = element.parentElement;
+  }
+  const align = element ? getComputedStyle(element).textAlign : "";
+  return align === "center" || align === "right" || align === "justify"
+    ? (align as RichAlign)
+    : "left";
+}
+/** Alignment is stored as a text-align style on the paragraph: the old align
+ *  attribute (Firefox writes it) becomes the style, and an explicit left is
+ *  dropped because left is how text starts anyway. */
+function normalizeRichAlignment(editor: HTMLElement): void {
+  editor.querySelectorAll<HTMLElement>("[align]").forEach((element) => {
+    const value = (element.getAttribute("align") || "").toLowerCase();
+    element.removeAttribute("align");
+    if (value === "center" || value === "right" || value === "justify") {
+      element.style.textAlign = value;
+    }
+  });
+  editor.querySelectorAll<HTMLElement>("[style]").forEach((element) => {
+    const align = element.style.textAlign;
+    if (align === "left" || align === "start") {
+      element.style.removeProperty("text-align");
+    }
+    if (!element.getAttribute("style")?.trim()) {
+      element.removeAttribute("style");
+    }
+  });
+}
+/** 0.17.0: text color and size, a fixed set that prints the same in the PDF
+ *  (headless Chrome renders the stored inline styles). Default / Normal take
+ *  the color or size off again. */
+const RICH_TEXT_COLORS: Array<{ value: string; label: string }> = [
+  { value: "", label: "Default" },
+  { value: "#5b6270", label: "Gray" },
+  { value: "#b42318", label: "Red" },
+  { value: "#b54708", label: "Orange" },
+  { value: "#067647", label: "Green" },
+  { value: "#1849a9", label: "Blue" },
+  { value: "#6941c6", label: "Purple" }
+];
+const RICH_TEXT_SIZES: Array<{ value: string; label: string }> = [
+  { value: "0.85em", label: "Small" },
+  { value: "", label: "Normal" },
+  { value: "1.2em", label: "Large" },
+  { value: "1.45em", label: "Larger" }
+];
+/** The browser writes <font color> / <font size="7"> (execCommand with
+ *  styleWithCSS off); the stored text keeps <span style> instead. A size 7 is
+ *  the size just chosen (sizeValue; "" = Normal, no size). Other font
+ *  attributes (pasted text) are dropped. */
+function normalizeRichFonts(editor: HTMLElement, sizeValue?: string): void {
+  editor.querySelectorAll("font").forEach((font) => {
+    const span = document.createElement("span");
+    const color = font.getAttribute("color");
+    if (color) {
+      span.style.color = color;
+    }
+    if (font.getAttribute("size") === "7" && sizeValue) {
+      span.style.fontSize = sizeValue;
+    }
+    while (font.firstChild) {
+      span.appendChild(font.firstChild);
+    }
+    if (span.getAttribute("style")) {
+      font.replaceWith(span);
+    } else {
+      font.replaceWith(...Array.from(span.childNodes));
+    }
+  });
+  editor.querySelectorAll("span").forEach((span) => {
+    if (!span.attributes.length && span.parentNode) {
+      span.replaceWith(...Array.from(span.childNodes));
+    }
+  });
+}
+/** The nearest inline color or font-size set inside the editor around the
+ *  caret ("" = none). */
+function richCurrentInline(
+  editor: HTMLElement | null,
+  property: "color" | "fontSize"
+): string {
+  const selection = window.getSelection();
+  if (!editor || !selection || selection.rangeCount === 0) {
+    return "";
+  }
+  const anchor = selection.anchorNode;
+  let element: HTMLElement | null =
+    anchor instanceof HTMLElement ? anchor : anchor?.parentElement || null;
+  while (element && element !== editor && editor.contains(element)) {
+    const value = element.style ? element.style[property] : "";
+    if (value) {
+      return value;
+    }
+    element = element.parentElement;
+  }
+  return "";
+}
+function richColorMatches(stored: string, option: string): boolean {
+  if (!stored || !option) {
+    return !stored && !option;
+  }
+  const probe = document.createElement("span");
+  probe.style.color = option;
+  return probe.style.color === stored;
+}
+/** Word count of a text block's stored HTML (the Edit text window header). */
+function richTextWordCount(html: string): number {
+  const text = String(html || "")
+    .replace(/<[^>]+>/g, " ")
+    .replace(/&nbsp;|&#160;/gi, " ")
+    .replace(/&[a-z]+;|&#\d+;/gi, "x");
+  const words = text.trim().split(/\s+/).filter(Boolean);
+  return words.length;
+}
+/** A one-paragraph excerpt of a text block for the Properties panel. */
+function richTextExcerpt(html: string, max = 180): string {
+  const text = String(html || "")
+    .replace(/<\/(p|h[1-6]|li|div|tr)>/gi, " ")
+    .replace(/<br\s*\/?>/gi, " ")
+    .replace(/<[^>]+>/g, "")
+    .replace(/&nbsp;|&#160;/gi, " ")
+    .replace(/&amp;/gi, "&")
+    .replace(/&lt;/gi, "<")
+    .replace(/&gt;/gi, ">")
+    .replace(/&quot;/gi, '"')
+    .replace(/&#39;/gi, "'")
+    .replace(/\s+/g, " ")
+    .trim();
+  return text.length > max ? `${text.slice(0, max).replace(/\s+\S*$/, "")}…` : text;
 }
 function templateValueToEditorHtml(value: string): string {
   const raw = value == null ? "" : String(value);
@@ -11852,7 +13011,45 @@ const RichTemplateEditor = forwardRef<
   RichTemplateEditorProps
 >(function RichTemplateEditor(props, ref): ReactElement {
   const { value, onChange, ariaLabel, placeholder } = props;
+  const variant = props.variant || "panel";
   const editorRef = useRef<HTMLDivElement | null>(null);
+  const [currentAlign, setCurrentAlign] = useState<RichAlign>("left");
+  const [currentColor, setCurrentColor] = useState("");
+  const [currentSize, setCurrentSize] = useState("");
+  const [openMenu, setOpenMenu] = useState<"" | "color" | "size">("");
+  const pendingSizeRef = useRef<string | undefined>(undefined);
+  const toolbarRef = useRef<HTMLDivElement | null>(null);
+  const refreshAlign = useCallback(() => {
+    const editor = editorRef.current;
+    setCurrentAlign(richCurrentAlign(editor));
+    setCurrentColor(richCurrentInline(editor, "color"));
+    setCurrentSize(richCurrentInline(editor, "fontSize"));
+  }, []);
+  // a color or size menu closes on a click elsewhere or Esc
+  useEffect(() => {
+    if (!openMenu) {
+      return;
+    }
+    const onDown = (event: MouseEvent): void => {
+      const bar = toolbarRef.current;
+      if (bar && event.target instanceof Node && bar.contains(event.target)) {
+        return;
+      }
+      setOpenMenu("");
+    };
+    const onKey = (event: KeyboardEvent): void => {
+      if (event.key === "Escape") {
+        event.stopPropagation();
+        setOpenMenu("");
+      }
+    };
+    document.addEventListener("mousedown", onDown, true);
+    document.addEventListener("keydown", onKey, true);
+    return () => {
+      document.removeEventListener("mousedown", onDown, true);
+      document.removeEventListener("keydown", onKey, true);
+    };
+  }, [openMenu]);
   const lastEmittedRef = useRef<string | null>(null);
   // What the editor showed right after the value was loaded. The editor
   // rarely shows a template the way it is stored (line breaks become <br>,
@@ -11970,15 +13167,102 @@ const RichTemplateEditor = forwardRef<
         // prefer <b>/<i>/<u> tags over style spans in the stored template
         document.execCommand("styleWithCSS", false, "false");
         document.execCommand(command, false, arg);
+        if (command.indexOf("justify") === 0) {
+          normalizeRichAlignment(editor);
+        }
+        if (command === "foreColor" || command === "fontSize") {
+          normalizeRichFonts(editor, pendingSizeRef.current);
+          pendingSizeRef.current = undefined;
+        }
       } catch (error) {
         fsReportError("formatting template text", error);
         // execCommand is best-effort; ignore unsupported commands
       }
       saveSelection();
       emit();
+      setCurrentAlign(richCurrentAlign(editor));
+      setCurrentColor(richCurrentInline(editor, "color"));
+      setCurrentSize(richCurrentInline(editor, "fontSize"));
     },
     [emit, restoreSelection, saveSelection]
   );
+  /** Default = the editor's own text color, which the browser treats as "no
+   *  color" and takes off the selection. */
+  const applyColor = useCallback(
+    (value: string) => {
+      const editor = editorRef.current;
+      setOpenMenu("");
+      if (!editor) {
+        return;
+      }
+      exec("foreColor", value || getComputedStyle(editor).color);
+    },
+    [exec]
+  );
+  /** The browser only knows sizes 1-7: size 7 marks the selection and is
+   *  turned into the chosen size (or no size for Normal). */
+  const applySize = useCallback(
+    (value: string) => {
+      setOpenMenu("");
+      pendingSizeRef.current = value;
+      exec("fontSize", "7");
+    },
+    [exec]
+  );
+  // Inline / window: focus on open, with the caret where the double-click was.
+  const autoFocus = Boolean(props.autoFocus);
+  const caretPoint = props.caretPoint;
+  useEffect(() => {
+    if (!autoFocus) {
+      return;
+    }
+    const editor = editorRef.current;
+    if (!editor) {
+      return;
+    }
+    editor.focus();
+    const selection = window.getSelection();
+    let placed = false;
+    if (caretPoint && selection) {
+      const box = editor.getBoundingClientRect();
+      const x = box.left + caretPoint.dx;
+      const y = box.top + caretPoint.dy;
+      const doc = document as Document & {
+        caretRangeFromPoint?: (x: number, y: number) => Range | null;
+        caretPositionFromPoint?: (
+          x: number,
+          y: number
+        ) => { offsetNode: Node; offset: number } | null;
+      };
+      let range: Range | null = null;
+      if (typeof doc.caretRangeFromPoint === "function") {
+        range = doc.caretRangeFromPoint(x, y);
+      } else if (typeof doc.caretPositionFromPoint === "function") {
+        const position = doc.caretPositionFromPoint(x, y);
+        if (position) {
+          range = document.createRange();
+          range.setStart(position.offsetNode, position.offset);
+          range.collapse(true);
+        }
+      }
+      if (range && editor.contains(range.startContainer)) {
+        selection.removeAllRanges();
+        selection.addRange(range);
+        placed = true;
+      }
+    }
+    if (!placed && selection) {
+      const start = document.createRange();
+      start.selectNodeContents(editor);
+      start.collapse(true);
+      selection.removeAllRanges();
+      selection.addRange(start);
+    }
+    saveSelection();
+    setCurrentAlign(richCurrentAlign(editor));
+    // only when the editor opens
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [autoFocus]);
   useImperativeHandle(
     ref,
     () => ({
@@ -12130,27 +13414,229 @@ const RichTemplateEditor = forwardRef<
       {label}
     </button>
   );
+  const surface = (
+    <div
+      ref={editorRef}
+      className={`rjsf-builder__rich-surface rjsf-builder__template-editor${
+        props.surfaceClassName ? ` ${props.surfaceClassName}` : ""
+      }`}
+      contentEditable
+      suppressContentEditableWarning
+      role="textbox"
+      aria-multiline="true"
+      aria-label={ariaLabel}
+      data-placeholder={placeholder || ""}
+      onInput={scheduleEmit}
+      onKeyDown={(event) => {
+        if (event.key === "Escape" && props.onEscape) {
+          event.preventDefault();
+          event.stopPropagation();
+          saveSelection();
+          emit();
+          props.onEscape();
+          return;
+        }
+        if (
+          (event.ctrlKey || event.metaKey) &&
+          !event.shiftKey &&
+          !event.altKey
+        ) {
+          const tool = RICH_ALIGN_TOOLS.find(
+            (candidate) => candidate.key === event.key.toLowerCase()
+          );
+          if (tool) {
+            event.preventDefault();
+            event.stopPropagation();
+            exec(tool.command);
+          }
+        }
+      }}
+      onBlur={() => {
+        saveSelection();
+        emit();
+      }}
+      onKeyUp={() => {
+        saveSelection();
+        refreshContext(null);
+        refreshAlign();
+      }}
+      onMouseUp={(event) => {
+        saveSelection();
+        refreshContext(event.target);
+        refreshAlign();
+      }}
+    />
+  );
   return (
-    <div className="rjsf-builder__rich-editor">
+    <div
+      className={`rjsf-builder__rich-editor${
+        variant !== "panel" ? ` rjsf-builder__rich-editor--${variant}` : ""
+      }`}
+    >
       <div
+        ref={toolbarRef}
         className="rjsf-builder__rich-toolbar"
         role="toolbar"
         aria-label="Text formatting"
       >
         {RICH_TEMPLATE_TOOLS.map((tool) => (
-          <button
-            key={`${tool.command}:${tool.arg || ""}`}
-            type="button"
-            className={`rjsf-builder__rich-tool${
-              tool.className ? ` ${tool.className}` : ""
-            }`}
-            title={tool.title}
-            aria-label={tool.title}
-            onMouseDown={keepSelection}
-            onClick={() => exec(tool.command, tool.arg)}
-          >
-            {tool.label}
-          </button>
+          <Fragment key={`${tool.command}:${tool.arg || ""}`}>
+            <button
+              type="button"
+              className={`rjsf-builder__rich-tool${
+                tool.className ? ` ${tool.className}` : ""
+              }`}
+              title={tool.title}
+              aria-label={tool.title}
+              onMouseDown={keepSelection}
+              onClick={() => exec(tool.command, tool.arg)}
+            >
+              {tool.label}
+            </button>
+            {tool.command === "strikeThrough" ? (
+              <span
+                className="rjsf-builder__rich-group"
+                role="group"
+                aria-label="Color and size"
+              >
+                <span className="rjsf-builder__rich-menu-host">
+                  <button
+                    type="button"
+                    className={`rjsf-builder__rich-tool rjsf-builder__rich-tool--menu${
+                      openMenu === "color" ? " is-active" : ""
+                    }`}
+                    title="Text color"
+                    aria-label="Text color"
+                    aria-haspopup="true"
+                    aria-expanded={openMenu === "color"}
+                    onMouseDown={keepSelection}
+                    onClick={() =>
+                      setOpenMenu((current) => (current === "color" ? "" : "color"))
+                    }
+                  >
+                    <span
+                      className="rjsf-builder__rich-color-a"
+                      style={{ borderBottomColor: currentColor || "currentColor" }}
+                    >
+                      A
+                    </span>
+                    <span className="rjsf-builder__rich-caret" aria-hidden="true">
+                      ▾
+                    </span>
+                  </button>
+                  {openMenu === "color" ? (
+                    <span
+                      className="rjsf-builder__rich-menu rjsf-builder__rich-menu--colors"
+                      role="menu"
+                      aria-label="Text color"
+                    >
+                      {RICH_TEXT_COLORS.map((option) => (
+                        <button
+                          key={option.label}
+                          type="button"
+                          role="menuitemradio"
+                          aria-checked={richColorMatches(currentColor, option.value)}
+                          className={`rjsf-builder__rich-swatch${
+                            option.value ? "" : " rjsf-builder__rich-swatch--default"
+                          }${
+                            richColorMatches(currentColor, option.value)
+                              ? " is-active"
+                              : ""
+                          }`}
+                          title={option.label}
+                          aria-label={option.label}
+                          style={option.value ? { background: option.value } : undefined}
+                          onMouseDown={keepSelection}
+                          onClick={() => applyColor(option.value)}
+                        >
+                          {option.value ? "" : "A"}
+                        </button>
+                      ))}
+                    </span>
+                  ) : null}
+                </span>
+                <span className="rjsf-builder__rich-menu-host">
+                  <button
+                    type="button"
+                    className={`rjsf-builder__rich-tool rjsf-builder__rich-tool--menu${
+                      openMenu === "size" ? " is-active" : ""
+                    }`}
+                    title="Text size"
+                    aria-label="Text size"
+                    aria-haspopup="true"
+                    aria-expanded={openMenu === "size"}
+                    onMouseDown={keepSelection}
+                    onClick={() =>
+                      setOpenMenu((current) => (current === "size" ? "" : "size"))
+                    }
+                  >
+                    <span className="rjsf-builder__rich-size-a">
+                      A<small>A</small>
+                    </span>
+                    <span className="rjsf-builder__rich-caret" aria-hidden="true">
+                      ▾
+                    </span>
+                  </button>
+                  {openMenu === "size" ? (
+                    <span
+                      className="rjsf-builder__rich-menu rjsf-builder__rich-menu--sizes"
+                      role="menu"
+                      aria-label="Text size"
+                    >
+                      {RICH_TEXT_SIZES.map((option) => (
+                        <button
+                          key={option.label}
+                          type="button"
+                          role="menuitemradio"
+                          aria-checked={currentSize === option.value}
+                          className={`rjsf-builder__rich-size${
+                            currentSize === option.value ? " is-active" : ""
+                          }`}
+                          style={option.value ? { fontSize: option.value } : undefined}
+                          onMouseDown={keepSelection}
+                          onClick={() => applySize(option.value)}
+                        >
+                          {option.label}
+                        </button>
+                      ))}
+                    </span>
+                  ) : null}
+                </span>
+              </span>
+            ) : null}
+            {tool.command === "insertOrderedList" ? (
+              <span
+                className="rjsf-builder__rich-group"
+                role="group"
+                aria-label="Alignment"
+              >
+                {RICH_ALIGN_TOOLS.map((alignTool) => (
+                  <button
+                    key={alignTool.align}
+                    type="button"
+                    className={`rjsf-builder__rich-tool rjsf-builder__rich-tool--icon${
+                      currentAlign === alignTool.align ? " is-active" : ""
+                    }`}
+                    title={alignTool.title}
+                    aria-label={alignTool.title}
+                    aria-pressed={currentAlign === alignTool.align}
+                    onMouseDown={keepSelection}
+                    onClick={() => exec(alignTool.command)}
+                  >
+                    <svg viewBox="0 0 16 16" width="15" height="15" aria-hidden="true">
+                      <path
+                        d={alignTool.path}
+                        stroke="currentColor"
+                        strokeWidth="1.6"
+                        strokeLinecap="round"
+                        fill="none"
+                      />
+                    </svg>
+                  </button>
+                ))}
+              </span>
+            ) : null}
+          </Fragment>
         ))}
         <button
           type="button"
@@ -12192,6 +13678,11 @@ const RichTemplateEditor = forwardRef<
             event.target.value = "";
           }}
         />
+        {props.toolbarEnd ? (
+          <span className="rjsf-builder__rich-toolbar-end">
+            {props.toolbarEnd}
+          </span>
+        ) : null}
       </div>
       {activeImage ? (
         <div
@@ -12264,29 +13755,11 @@ const RichTemplateEditor = forwardRef<
           {insertNotice}
         </div>
       ) : null}
-      <div
-        ref={editorRef}
-        className="rjsf-builder__rich-surface rjsf-builder__template-editor"
-        contentEditable
-        suppressContentEditableWarning
-        role="textbox"
-        aria-multiline="true"
-        aria-label={ariaLabel}
-        data-placeholder={placeholder || ""}
-        onInput={scheduleEmit}
-        onBlur={() => {
-          saveSelection();
-          emit();
-        }}
-        onKeyUp={() => {
-          saveSelection();
-          refreshContext(null);
-        }}
-        onMouseUp={(event) => {
-          saveSelection();
-          refreshContext(event.target);
-        }}
-      />
+      {variant === "window" ? (
+        <div className="rjsf-builder__rich-page-scroll">{surface}</div>
+      ) : (
+        surface
+      )}
     </div>
   );
 });
@@ -13107,7 +14580,12 @@ interface DesignerProblem {
   componentId: string;
   key: string;
   label: string;
-  kind: "duplicateKey" | "noOptions" | "missingRuleSource" | "unknownToken";
+  kind:
+    | "duplicateKey"
+    | "noOptions"
+    | "missingRuleSource"
+    | "unknownToken"
+    | "signing";
   text: string;
 }
 /** What the designer canvas shows on one field (keyed by component key). */
@@ -13262,7 +14740,9 @@ function describeVisibilityRule(
 }
 function computeDesignerInsights(
   components: FormComponent[],
-  known: DesignerKnownTokens | null
+  known: DesignerKnownTokens | null,
+  /** The form's signers; null = no Signers datasource (signer checks off). */
+  signers: SignerRef[] | null = null
 ): DesignerInsights {
   const problems: DesignerProblem[] = [];
   const insightsByKey: Record<string, DesignerFieldInsight> = {};
@@ -13398,6 +14878,16 @@ function computeDesignerInsights(
     // Only keys that exist on the form were recorded above.
     ensure(key).controls = ids.size;
   });
+  // Signing places (0.15.0): the same checks as the PDF form designer.
+  const firstPlace = components.find((component) => isSignerPlace(component));
+  checkSigning(components, signers).forEach((issue) => {
+    const component =
+      components.find((item) => item.id === issue.componentId) || firstPlace;
+    if (!component) {
+      return;
+    }
+    add(component, "signing", issue.text);
+  });
   return { problems, insightsByKey, logic, dependantsByKey };
 }
 /** The designer Preview's widget map (one object, not one per render). */
@@ -13405,6 +14895,7 @@ const PREVIEW_FORM_WIDGETS = {
   date: DateInputWidget,
   datetime: DateTimeInputWidget,
   signatureCanvas: SignatureWidget,
+  signerPlace: SignerPlaceWidget,
   contentBlock: ContentBlockWidget,
   systemDatagrid2Placeholder: SystemDatagrid2PlaceholderWidget,
   scoreTotal: ScoreTotalWidget,
@@ -13871,6 +15362,86 @@ function FormStudioBuilderMain(
     () => renderSystemSectionDataToHtml(source?.systemSectionDataJsonAttr?.value),
     [source?.systemSectionDataJsonAttr?.value]
   );
+  // ---- Signing (0.15.0) ----------------------------------------------------
+  // The form's signers (designer): null while the Signers datasource is not
+  // bound or not loaded.
+  const formSigners = useMemo<SignerRef[] | null>(() => {
+    const list = props.signersSource;
+    const keyAttr = props.signerKeyAttr;
+    if (!list || !keyAttr || list.status !== "available" || !list.items) {
+      return null;
+    }
+    const titleAttr = props.signerTitleAttr;
+    return signersFromRows(
+      list.items.map((item) => ({
+        key: keyAttr.get(item).value,
+        title: titleAttr ? titleAttr.get(item).value : undefined
+      }))
+    );
+  }, [props.signersSource, props.signerKeyAttr, props.signerTitleAttr]);
+  // "Placing for" at the top of the toolbox (0.16.0): who the next signing
+  // place or question belongs to. It starts at "Anyone, not tracked", so a new
+  // question is filled in by anyone (Bill 11/30: "Filled in by" defaults to
+  // Anyone); pick a signer to place what they sign or fill in.
+  const [placingChoice, setPlacingChoice] = useState<string>("");
+  const placingFor = (formSigners || []).some(
+    (signer) => signer.key === placingChoice
+  )
+    ? placingChoice
+    : "";
+  const placingForRef = useRef<string>(placingFor);
+  placingForRef.current = placingFor;
+  // What the places read (fill form, previews, designer canvas).
+  const signingContextValue = useMemo(
+    () => ({ tokens: tokenContext, signers: formSigners }),
+    [tokenContext, formSigners]
+  );
+  // "Filled in by" a signer (0.16.0): this instance's questions that a signer
+  // fills in during their turn, for the turn bar (which may run in another
+  // instance of the page). Viewer only.
+  const ownedQuestions = useMemo<OwnedQuestion[] | null>(() => {
+    if (props.viewMode !== "viewer") {
+      return null;
+    }
+    const owned = definition.components.filter(
+      (component) => component.owner && canHaveOwner(component)
+    );
+    if (!owned.length) {
+      return null;
+    }
+    return owned.map((component) => ({
+      cid: component.id,
+      key: component.key,
+      signer: component.owner as string,
+      type: component.type,
+      label:
+        clean(component.label) && component.label !== component.key
+          ? clean(component.label)
+          : "",
+      required: component.required === true,
+      options: (component.options || []).map((value) => ({
+        value,
+        label: clean(component.optionLabels?.[value]) || value
+      })),
+      multiSelect:
+        (component.type === "select" || component.type === "radio") &&
+        component.multiSelect === true,
+      dateCapture: component.type === "date" ? component.dateCapture : undefined,
+      fullDate:
+        component.type === "date" &&
+        !component.dateCapture &&
+        (!component.dateGranularity || component.dateGranularity === "full"),
+      multiline: component.type === "text" && component.textStyle === "multiline",
+      value: formData[component.key]
+    }));
+  }, [props.viewMode, definition.components, formData]);
+  useEffect(() => {
+    setOwnedQuestions(instanceIdPrefix, ownedQuestions);
+  }, [instanceIdPrefix, ownedQuestions]);
+  useEffect(
+    () => () => setOwnedQuestions(instanceIdPrefix, null),
+    [instanceIdPrefix]
+  );
   const tokenCatalog = useMemo(() => {
     // Datasource wins when configured; the JSON attribute is the deprecated
     // migration fallback (redesign step 1).
@@ -13973,6 +15544,32 @@ function FormStudioBuilderMain(
   const staffOnlyIds = useMemo(
     () => staffOnlyComponentIds(definition.components),
     [definition.components]
+  );
+  // Client fill mode (audience "client", while drafting): a question that a
+  // staff or other signer fills in during their turn is shown but locked for
+  // the client, and keeps its stored answer. A question of the client signer
+  // stays open (the client is the one filling it in).
+  const clientOwnerLockedIds = useMemo<Set<string> | null>(() => {
+    if (!clientAudience || lockClientAnswers) {
+      return null;
+    }
+    const ids = definition.components
+      .filter(
+        (component) =>
+          component.owner && signerKindOfKey(component.owner) !== "client"
+      )
+      .map((component) => component.id);
+    return ids.length ? new Set(ids) : null;
+  }, [clientAudience, lockClientAnswers, definition.components]);
+  const clientOwnerLockedKeysRef = useRef<string[]>([]);
+  clientOwnerLockedKeysRef.current = useMemo(
+    () =>
+      clientOwnerLockedIds
+        ? definition.components
+            .filter((component) => clientOwnerLockedIds.has(component.id))
+            .map((component) => component.key)
+        : [],
+    [clientOwnerLockedIds, definition.components]
   );
   const staffOnlyKeysRef = useRef<string[]>([]);
   staffOnlyKeysRef.current = useMemo(
@@ -14276,6 +15873,20 @@ function FormStudioBuilderMain(
       if (normalized.unchanged) {
         return;
       }
+      const lockedOwnerKeys = clientOwnerLockedKeysRef.current;
+      if (lockedOwnerKeys.length) {
+        // client fill mode: another signer's questions keep their stored answer
+        const kept = keepStoredAnswers(
+          normalized.data,
+          formDataRef.current,
+          lockedOwnerKeys
+        );
+        if (JSON.stringify(kept) === JSON.stringify(formDataRef.current)) {
+          return;
+        }
+        persistDataOnly(kept, true);
+        return;
+      }
       persistDataOnly(normalized.data, true);
     },
     [persistDataOnly]
@@ -14323,6 +15934,149 @@ function FormStudioBuilderMain(
       null,
     [definition.components, selectedId]
   );
+  // ---- 0.17.0: text blocks are edited on the form or in the Edit text window;
+  // the Properties panel no longer has its own small editor for them. --------
+  const [inlineTextId, setInlineTextId] = useState<string | null>(null);
+  const [inlineTextCaret, setInlineTextCaret] = useState<{
+    dx: number;
+    dy: number;
+  } | null>(null);
+  const [textWindow, setTextWindow] = useState<{
+    id: string;
+    original: string;
+  } | null>(null);
+  const textWindowRef = useRef(textWindow);
+  textWindowRef.current = textWindow;
+  const changeComponentText = useCallback(
+    (id: string, next: string) => {
+      updateDefinition((current) => ({
+        ...current,
+        components: current.components.map((component) =>
+          component.id === id ? { ...component, contentText: next } : component
+        )
+      }));
+    },
+    [updateDefinition]
+  );
+  const startInlineText = useCallback(
+    (id: string, caret?: { dx: number; dy: number } | null) => {
+      setTextWindow(null);
+      setCanvasMode("design");
+      setSelectedId(id);
+      setInlineTextCaret(caret || null);
+      setInlineTextId(id);
+    },
+    []
+  );
+  const stopInlineText = useCallback(() => {
+    setInlineTextId(null);
+    setInlineTextCaret(null);
+  }, []);
+  const openTextWindow = useCallback((id: string) => {
+    const component = definitionRef.current.components.find(
+      (candidate) => candidate.id === id
+    );
+    if (!component) {
+      return;
+    }
+    setInlineTextId(null);
+    setInlineTextCaret(null);
+    setSelectedId(id);
+    setTextWindow({ id, original: component.contentText || "" });
+  }, []);
+  /** Done keeps the text; Cancel puts back what the block held when the
+   *  window opened (the form behind it follows the typing). */
+  const closeTextWindow = useCallback(
+    (keep: boolean) => {
+      const current = textWindowRef.current;
+      textWindowRef.current = null;
+      if (current && !keep) {
+        const component = definitionRef.current.components.find(
+          (candidate) => candidate.id === current.id
+        );
+        if (component && (component.contentText || "") !== current.original) {
+          changeComponentText(current.id, current.original);
+        }
+      }
+      setTextWindow(null);
+    },
+    [changeComponentText]
+  );
+  // Selecting another field, or the block going away, ends editing on the form.
+  useEffect(() => {
+    if (inlineTextId && selectedId !== inlineTextId) {
+      stopInlineText();
+    }
+  }, [inlineTextId, selectedId, stopInlineText]);
+  useEffect(() => {
+    if (canvasMode !== "design" && inlineTextId) {
+      stopInlineText();
+    }
+  }, [canvasMode, inlineTextId, stopInlineText]);
+  const inlineTextKey = useMemo(() => {
+    if (!inlineTextId) {
+      return "";
+    }
+    const component = definition.components.find(
+      (candidate) => candidate.id === inlineTextId
+    );
+    return component ? component.key : "";
+  }, [definition.components, inlineTextId]);
+  const editableTextKeys = useMemo(() => {
+    const keys: Record<string, boolean> = {};
+    definition.components.forEach((component) => {
+      if (
+        component.type === "contentBlock" &&
+        component.blockStyle !== "divider" &&
+        component.blockStyle !== "spacer" &&
+        component.blockStyle !== "pageBreak"
+      ) {
+        keys[component.key] = true;
+      }
+    });
+    return keys;
+  }, [definition.components]);
+  const inlineTextValue = useMemo<FsInlineTextValues>(() => {
+    const idOfKey = (key: string): string | undefined =>
+      definitionRef.current.components.find(
+        (component) => component.key === key
+      )?.id;
+    return {
+      editingKey: inlineTextKey,
+      caretPoint: inlineTextCaret,
+      start: (key, caret) => {
+        const id = idOfKey(key);
+        if (id && editableTextKeys[key]) {
+          startInlineText(id, caret);
+        }
+      },
+      stop: stopInlineText,
+      expand: (key) => {
+        const id = idOfKey(key);
+        if (id) {
+          openTextWindow(id);
+        }
+      },
+      change: (key, next) => {
+        const id = idOfKey(key);
+        if (id) {
+          changeComponentText(id, next);
+        }
+      }
+    };
+  }, [
+    inlineTextKey,
+    inlineTextCaret,
+    editableTextKeys,
+    startInlineText,
+    stopInlineText,
+    openTextWindow,
+    changeComponentText
+  ]);
+  const textWindowComponent = textWindow
+    ? definition.components.find((component) => component.id === textWindow.id) ||
+      null
+    : null;
   const selectedIndex = useMemo(
     () =>
       selectedComponent
@@ -14738,13 +16492,17 @@ function FormStudioBuilderMain(
     }
     return selectedComponentStackedTemplate ? "standard" : "custom";
   })();
-  const selectedComponentPlacementOverride:
-    | "under"
-    | "beside"
-    | undefined = selectedComponent
+  const selectedComponentPlacementOverride: OutputPlacement | undefined =
+    selectedComponent
     ? selectedComponent.outputPlacement ||
       (selectedComponentStackedTemplate?.stacked ? "under" : undefined)
     : undefined;
+  // Text block styles that are layout chrome (no text to edit, no answer).
+  const selectedBlockStyle = selectedComponent?.blockStyle;
+  const isLayoutBlock =
+    selectedBlockStyle === "divider" ||
+    selectedBlockStyle === "spacer" ||
+    selectedBlockStyle === "pageBreak";
   const selectedComponentDiffersFromForm = Boolean(
     selectedComponent &&
       (hasFormSettingOverrides(selectedComponent) ||
@@ -14760,6 +16518,30 @@ function FormStudioBuilderMain(
     Boolean(selectedComponent) &&
     (selectedComponentOutputMode === "custom" ||
       customWordingOpenId === selectedComponent?.id);
+  // Fill from Prior (0.14.0): staff only. The fill form shows the marks and the
+  // banner; since 0.17.1 the document output (Preview mode and the PDF page)
+  // prints them too (OLA-2096). Nothing is worked out, and nothing changes,
+  // when the baseline attribute is not bound or is empty.
+  const priorAnswersRaw =
+    props.viewMode === "viewer" && !clientAudience
+      ? source?.priorAnswersJsonAttr?.value || ""
+      : "";
+  // The prior side, once per baseline (parse, sanitize, comparable values and
+  // "Previously: ..." texts); only the current side is redone per keystroke.
+  const priorBaseline = useMemo(() => {
+    if (!clean(priorAnswersRaw)) {
+      return null;
+    }
+    const parsed = parseFormData(priorAnswersRaw);
+    if (parsed.error || !Object.keys(parsed.value).length) {
+      return null;
+    }
+    // Same normalisation as the current answers, so both sides compare alike.
+    return buildPriorBaseline(
+      definition.components,
+      sanitizeFormData(parsed.value, definition)
+    );
+  }, [priorAnswersRaw, definition]);
   // The output HTML is only shown by the viewer's document preview and by the
   // designer's Document output tab. Building it on every render cost two full
   // document builds per keystroke while filling in a form.
@@ -14776,6 +16558,34 @@ function FormStudioBuilderMain(
     props.viewMode !== "viewer" && Object.keys(previewAnswers).length
       ? previewAnswers
       : formData;
+  // Fill from Prior in the viewer's output (staff Preview mode and the PDF
+  // page): the marks of the answers the output prints, with the section's
+  // "Started from ..." text for the legend.
+  const priorSourceText = clean(source?.priorSourceTextAttr?.value);
+  const outputPrior = useMemo<PriorOutput | null>(() => {
+    if (props.viewMode !== "viewer" || !outputHtmlShown || !priorBaseline) {
+      return null;
+    }
+    const marks = buildPriorAnswerMarks(
+      priorBaseline,
+      outputPreviewData,
+      prefilledKeys,
+      new Map(
+        definition.components.map((component) => [component.key, component])
+      )
+    );
+    return Object.keys(marks).length
+      ? { marks, sourceText: priorSourceText }
+      : null;
+  }, [
+    props.viewMode,
+    outputHtmlShown,
+    priorBaseline,
+    outputPreviewData,
+    prefilledKeys,
+    definition.components,
+    priorSourceText
+  ]);
   const documentPreviewBodyHtml = useMemo(
     () =>
       outputHtmlShown
@@ -14785,7 +16595,8 @@ function FormStudioBuilderMain(
             tokenContext,
             systemSectionHtmlBySlot,
             undefined,
-            outputNotesShown
+            outputNotesShown,
+            outputPrior
           )
         : "",
     [
@@ -14794,7 +16605,8 @@ function FormStudioBuilderMain(
       definition,
       outputPreviewData,
       tokenContext,
-      systemSectionHtmlBySlot
+      systemSectionHtmlBySlot,
+      outputPrior
     ]
   );
   const outputStyleOptions = normalizeBuilderOptions(definition.builderOptions);
@@ -14814,7 +16626,9 @@ function FormStudioBuilderMain(
               {
                 title: "Answer placement",
                 value: outputStyleOptions.outputLayout,
-                choices: (["beside", "above", "inline"] as OutputLayout[]).map(
+                choices: (
+                  ["beside", "above", "below", "inline"] as OutputLayout[]
+                ).map(
                   (layout) => [layout, OUTPUT_LAYOUT_LABELS[layout]]
                 ),
                 apply: (next: string) =>
@@ -15149,7 +16963,10 @@ function FormStudioBuilderMain(
   const requiredCount = useMemo(
     () =>
       definition.components.reduce(
-        (count, component) => (component.required ? count + 1 : count),
+        (count, component) =>
+          component.required && !isSignerPlace(component) && !component.owner
+            ? count + 1
+            : count,
         0
       ),
     [definition.components]
@@ -15204,7 +17021,9 @@ function FormStudioBuilderMain(
   const summarizeSections = useCallback((
     components: FormComponent[],
     data: JsonObject,
-    prefilled: ReadonlySet<string>
+    prefilled: ReadonlySet<string>,
+    /** Fill from Prior marks (staff fill form only). */
+    priorMarks?: PriorAnswerMarks
   ) => {
     const summary: Record<
       string,
@@ -15219,8 +17038,12 @@ function FormStudioBuilderMain(
         requiredIncompleteCount: number;
         prefilledCount: number;
         renderedCount: number;
+        priorCarriedCount: number;
+        priorUpdatedCount: number;
       }
     > = {};
+    // A repeat group is one prior answer: counted once, at its first member.
+    const priorCounted = new Set<string>();
     // Counts run against viewerFormData (token prefill applied) so the rail
     // agrees with what the user sees before the first autosave lands.
     components.forEach((component, index) => {
@@ -15238,7 +17061,9 @@ function FormStudioBuilderMain(
           requiredCount: 0,
           requiredIncompleteCount: 0,
           prefilledCount: 0,
-          renderedCount: 0
+          renderedCount: 0,
+          priorCarriedCount: 0,
+          priorUpdatedCount: 0
         };
       }
       const sectionSummary = summary[sectionKey];
@@ -15263,11 +17088,21 @@ function FormStudioBuilderMain(
       if (prefilled.has(component.key)) {
         sectionSummary.prefilledCount += 1;
       }
+      const priorKey = component.repeatGroup?.key || component.key;
+      const priorMark = priorMarks?.[priorKey];
+      if (priorMark && !priorCounted.has(priorKey)) {
+        priorCounted.add(priorKey);
+        if (priorMark.state === "carried") {
+          sectionSummary.priorCarriedCount += 1;
+        } else if (priorMark.state === "updated") {
+          sectionSummary.priorUpdatedCount += 1;
+        }
+      }
       const isComplete = hasOutputValue(component, data);
       if (isComplete) {
         sectionSummary.completedCount += 1;
       }
-      if (component.required) {
+      if (component.required && !component.owner) {
         sectionSummary.requiredCount += 1;
         if (!isComplete) {
           sectionSummary.requiredIncompleteCount += 1;
@@ -15298,10 +17133,54 @@ function FormStudioBuilderMain(
         };
       });
   }, [componentsByKey]);
+  // Kept as the same object while no mark changes, so the fields reading it
+  // (FsFieldTemplate) do not redraw on every keystroke.
+  const priorMarksRef = useRef<PriorAnswerMarks | null>(null);
+  const priorMarks = useMemo(() => {
+    if (!priorBaseline) {
+      priorMarksRef.current = null;
+      return null;
+    }
+    const next = buildPriorAnswerMarks(
+      priorBaseline,
+      viewerFormData,
+      prefilledKeys,
+      componentsByKey
+    );
+    const previous = priorMarksRef.current;
+    priorMarksRef.current =
+      previous && samePriorAnswerMarks(previous, next) ? previous : next;
+    return priorMarksRef.current;
+  }, [priorBaseline, viewerFormData, prefilledKeys, componentsByKey]);
+  const priorFieldValues = useMemo<FsPriorValues | null>(
+    () =>
+      priorMarks
+        ? { fieldIdPrefix: `${instanceIdPrefix}_`, marks: priorMarks }
+        : null,
+    [priorMarks, instanceIdPrefix]
+  );
+  // The banner's view filter (local view state, never saved). Its keys are a
+  // snapshot taken on click, so a field does not vanish while it is edited.
+  const [priorFilter, setPriorFilter] = useState<{
+    mode: "carried" | "changes";
+    keys: ReadonlySet<string>;
+  } | null>(null);
+  const activePriorFilter = priorMarks ? priorFilter : null;
   const viewerSectionSummaries = useMemo(
     () =>
-      summarizeSections(definition.components, viewerFormData, prefilledKeys),
-    [summarizeSections, definition.components, viewerFormData, prefilledKeys]
+      summarizeSections(
+        definition.components,
+        viewerFormData,
+        prefilledKeys,
+        priorMarks || undefined
+      ),
+    [
+      summarizeSections,
+      definition.components,
+      viewerFormData,
+      prefilledKeys,
+      priorMarks
+    ]
   );
   const sectionStatsByKey = useMemo(
     () => buildSectionStats(viewerSectionSummaries),
@@ -15377,6 +17256,8 @@ function FormStudioBuilderMain(
   const isMissingRequired = useCallback(
     (component: FormComponent): boolean =>
       !!component.required &&
+      // a signer's own question is asked for in their signing turn
+      !component.owner &&
       isTrackableSectionSummaryComponent(component) &&
       // Switch-hidden sections are excluded from output; jumping the
       // user into their unrendered stub is a dead end.
@@ -15411,84 +17292,176 @@ function FormStudioBuilderMain(
     }, 350);
   }, [firstMissingRequired, scrollPreviewToSection, instanceIdPrefix]);
   const toolboxFilter = clean(paletteFilter).toLowerCase();
+  // ---- Toolbox (0.16.0): the same groups, names and order as the PDF form
+  // designer. A search finds a tool by its name, its old name or its group.
   const filteredLayoutTemplates = useMemo(
     () =>
-      LAYOUT_TEMPLATES.filter((item) => {
-        if (!toolboxFilter) {
-          return true;
-        }
-        const haystack =
-          `${item.label} ${item.type} ${item.titlePrefix}`.toLowerCase();
-        return haystack.includes(toolboxFilter);
-      }),
+      LAYOUT_TEMPLATES.filter(
+        (item) =>
+          groupMatches(toolboxFilter, TOOL_GROUPS.layout) ||
+          toolMatches(toolboxFilter, item.label, item.type, item.titlePrefix)
+      ),
     [toolboxFilter]
   );
   const filteredSystemTemplates = useMemo(
     () =>
-      allSystemTemplates().filter((item) => {
-        if (!toolboxFilter) {
-          return true;
-        }
-        const haystack = `${item.label} ${item.type}`.toLowerCase();
-        return haystack.includes(toolboxFilter);
-      }),
+      allSystemTemplates().filter(
+        (item) =>
+          groupMatches(toolboxFilter, TOOL_GROUPS.chartTables) ||
+          toolMatches(toolboxFilter, item.label, item.type)
+      ),
     [toolboxFilter, extraSystemTemplatesParsed]
   );
   const filteredSharedFields = useMemo(
     () =>
-      sharedFieldCatalog.filter((item) => {
-        if (!toolboxFilter) {
-          return true;
-        }
-        const haystack =
-          `${item.label} ${item.tokenKey} ${item.sourceKey} ${item.sourceCode} ${item.fieldType}`.toLowerCase();
-        return haystack.includes(toolboxFilter);
-      }),
+      sharedFieldCatalog.filter(
+        (item) =>
+          groupMatches(toolboxFilter, TOOL_GROUPS.sharedFields) ||
+          toolMatches(
+            toolboxFilter,
+            item.label,
+            item.tokenKey,
+            item.sourceKey,
+            item.sourceCode,
+            item.fieldType
+          )
+      ),
     [sharedFieldCatalog, toolboxFilter]
   );
   const filteredClientFields = useMemo(
     () =>
-      clientFieldCatalog.filter((item) => {
-        if (!toolboxFilter) {
-          return true;
-        }
-        const haystack =
-          `${item.label} ${item.tokenKey} ${item.fieldType}`.toLowerCase();
-        return haystack.includes(toolboxFilter);
-      }),
+      clientFieldCatalog.filter(
+        (item) =>
+          groupMatches(toolboxFilter, TOOL_GROUPS.clientData) ||
+          toolMatches(toolboxFilter, item.label, item.tokenKey, item.fieldType)
+      ),
     [clientFieldCatalog, toolboxFilter]
   );
-  const filteredFieldGroups = useMemo(
+  const filteredFillsIn = useMemo(
     () =>
-      FIELD_PALETTE_GROUPS.map((group) => ({
-        ...group,
-        items: group.types
-          .map((type) => FIELD_TYPES.find((item) => item.type === type))
-          .filter((item): item is { type: FieldType; label: string } =>
-            Boolean(item)
-          )
-          .filter((item) => {
-            if (!toolboxFilter) {
-              return true;
-            }
-            const haystack =
-              `${item.label} ${item.type} ${group.label}`.toLowerCase();
-            return haystack.includes(toolboxFilter);
-          })
-      })).filter((group) => group.items.length > 0),
+      FILLS_IN_ORDER.filter((type) => {
+        const meta = FIELD_TOOL_META[type];
+        return (
+          groupMatches(toolboxFilter, TOOL_GROUPS.fillsIn) ||
+          toolMatches(toolboxFilter, meta.label, type, ...meta.aliases)
+        );
+      }),
+    [toolboxFilter]
+  );
+  const filteredSigningParts = useMemo(
+    () =>
+      PALETTE_PARTS.filter(
+        (part) =>
+          groupMatches(toolboxFilter, TOOL_GROUPS.signs) ||
+          toolMatches(toolboxFilter, PART_LABEL[part])
+      ),
     [toolboxFilter]
   );
   const filteredFormattingPresets = useMemo(
     () =>
       FORMATTING_PRESETS.filter((item) => {
-        if (!toolboxFilter) {
-          return true;
-        }
-        return `${item.label} formatting ${item.blockStyle}`
-          .toLowerCase()
-          .includes(toolboxFilter);
+        const meta = FORM_CONTENT_META[item.blockStyle];
+        return (
+          groupMatches(toolboxFilter, TOOL_GROUPS.formContent) ||
+          toolMatches(
+            toolboxFilter,
+            meta ? meta.label : item.label,
+            item.label,
+            item.blockStyle,
+            ...(meta ? meta.aliases : [])
+          )
+        );
       }),
     [toolboxFilter]
+  );
+  // Client data (auto-filled): the pinned items, and the whole catalog for
+  // "More client data…". Labels come from the token catalog when it has them.
+  const clientDataTokens = useMemo(
+    () =>
+      tokenCatalog
+        .filter(
+          (token) =>
+            token.kind === "client" ||
+            token.kind === "doc" ||
+            token.kind === "computed"
+        )
+        .map((token) => ({
+          key: token.key,
+          label: clean(token.label) || token.key,
+          kind: token.kind
+        })),
+    [tokenCatalog]
+  );
+  const filteredClientDataPinned = useMemo(
+    () =>
+      tokenCatalog.length
+        ? CLIENT_DATA_PINNED.map((item) => {
+            const known = clientDataTokens.find(
+              (token) => token.key === item.key
+            );
+            return {
+              key: item.key,
+              label: known ? known.label : item.label,
+              kind: known
+                ? known.kind
+                : item.key.startsWith("sys.")
+                ? "computed"
+                : item.key.startsWith("doc.")
+                ? "doc"
+                : "client"
+            };
+          }).filter(
+            (item) =>
+              groupMatches(toolboxFilter, TOOL_GROUPS.clientData) ||
+              toolMatches(toolboxFilter, item.label, item.key)
+          )
+        : [],
+    [tokenCatalog, clientDataTokens, toolboxFilter]
+  );
+  const [clientDataPickerOpen, setClientDataPickerOpen] = useState(false);
+  const [clientDataPickerSearch, setClientDataPickerSearch] = useState("");
+  const clientDataPickerItems = useMemo(
+    () =>
+      clientDataTokens.filter((token) =>
+        toolMatches(clientDataPickerSearch, token.label, token.key)
+      ),
+    [clientDataTokens, clientDataPickerSearch]
+  );
+  /** One toolbox button: code chip + name, click to add, drag to place. */
+  const renderTool = (tool: {
+    id: string;
+    chip: string;
+    label: string;
+    tooltip: string;
+    dragType: string;
+    dragValue: string;
+    onAdd: () => void;
+    disabledReason?: string;
+    className?: string;
+    sub?: string;
+  }): ReactElement => (
+    <button
+      key={tool.id}
+      type="button"
+      className={`rjsf-builder__button fs-tool${
+        tool.className ? ` ${tool.className}` : ""
+      }`}
+      title={tool.disabledReason || tool.tooltip}
+      draggable={!tool.disabledReason}
+      disabled={Boolean(tool.disabledReason)}
+      onDragStart={(event) =>
+        setDragData(event.dataTransfer, tool.dragType, tool.dragValue)
+      }
+      onClick={tool.onAdd}
+    >
+      <span className="fs-tool__chip" aria-hidden="true">
+        {tool.chip}
+      </span>
+      <span className="fs-tool__text">
+        <span className="fs-tool-text">{tool.label}</span>
+        {tool.sub ? <span className="fs-tool__sub">{tool.sub}</span> : null}
+      </span>
+    </button>
   );
   const updateSelectedComponent = useCallback(
     (updater: (component: FormComponent) => FormComponent) => {
@@ -15621,8 +17594,9 @@ function FormStudioBuilderMain(
     [definition, simulateRules]
   );
   const uiSchema = useMemo(
-    () => buildUiSchema(definition, lockClientAnswers),
-    [definition, lockClientAnswers]
+    () =>
+      buildUiSchema(definition, lockClientAnswers, clientOwnerLockedIds),
+    [definition, lockClientAnswers, clientOwnerLockedIds]
   );
   const contentBlockTokenValues = useMemo(
     () => buildContentBlockTokens(definition, formData, tokenContext),
@@ -15643,19 +17617,26 @@ function FormStudioBuilderMain(
           sectionCollapsedByDefault: component.sectionCollapsedByDefault,
           columnSpan: component.columnSpan,
           hasVisibilityRules: Boolean(component.visibility?.rules?.length),
-          sharedFieldRef: clean(component.sharedFieldRef) || undefined
+          sharedFieldRef: clean(component.sharedFieldRef) || undefined,
+          owner: component.owner
         };
         return map;
-      }, {} as Record<string, { id?: string; orderIndex?: number; section?: string; sectionId?: string; sectionOrder?: number; sectionColumns?: number; sectionColumn?: number; sectionCollapsible?: boolean; sectionCollapsedByDefault?: boolean; columnSpan?: number; hasVisibilityRules?: boolean; sharedFieldRef?: string }>),
+      }, {} as Record<string, { id?: string; orderIndex?: number; section?: string; sectionId?: string; sectionOrder?: number; sectionColumns?: number; sectionColumn?: number; sectionCollapsible?: boolean; sectionCollapsedByDefault?: boolean; columnSpan?: number; hasVisibilityRules?: boolean; sharedFieldRef?: string; owner?: string }>),
     [definition.components]
   );
   const viewerLiveValues = useMemo<FsLiveValues>(
     () => ({
       contentBlockTokens: contentBlockTokenValues,
       sectionStatsByKey,
-      activeSectionKey: activeViewerSectionKey || undefined
+      activeSectionKey: activeViewerSectionKey || undefined,
+      priorFilterKeys: activePriorFilter ? activePriorFilter.keys : undefined
     }),
-    [contentBlockTokenValues, sectionStatsByKey, activeViewerSectionKey]
+    [
+      contentBlockTokenValues,
+      sectionStatsByKey,
+      activeViewerSectionKey,
+      activePriorFilter
+    ]
   );
   const componentIdByKey = useMemo(
     () =>
@@ -15980,7 +17961,7 @@ function FormStudioBuilderMain(
   const addComponent = useCallback(
     (
       type: FieldType,
-      blockStylePreset?: FormComponent["blockStyle"],
+      blockStylePreset?: PalettePreset,
       beforeSectionKey?: string | null
     ) => {
       const preset =
@@ -16002,7 +17983,7 @@ function FormStudioBuilderMain(
             : type === "contentBlock"
             ? "Text block"
             : key;
-        const component: FormComponent = {
+        const baseComponent: FormComponent = {
           id: makeId("cmp"),
           key,
           label,
@@ -16031,6 +18012,13 @@ function FormStudioBuilderMain(
           datagridColumns:
             type === "datagrid" ? createDefaultDataGridColumns(key) : undefined
         };
+        const component = withSigningDefaults(
+          baseComponent,
+          blockStylePreset,
+          placingForRef.current,
+          current.components,
+          current.builderOptions?.snapToResize !== false
+        );
         setSelectedId(component.id);
         setMessage("");
         if (beforeSectionKey !== undefined) {
@@ -16315,7 +18303,18 @@ function FormStudioBuilderMain(
     });
   }, [updateDefinition]);
   const onPreviewFieldAction = useCallback(
-    (action: "duplicate" | "copy" | "delete") => {
+    (action: "duplicate" | "copy" | "delete" | "editText") => {
+      if (action === "editText") {
+        const component = selectedIdRef.current
+          ? definitionRef.current.components.find(
+              (candidate) => candidate.id === selectedIdRef.current
+            )
+          : undefined;
+        if (component) {
+          startInlineText(component.id);
+        }
+        return;
+      }
       if (action === "duplicate") {
         duplicateSelectedComponent();
       } else if (action === "copy") {
@@ -16324,7 +18323,12 @@ function FormStudioBuilderMain(
         deleteSelectedComponent();
       }
     },
-    [duplicateSelectedComponent, copySelectedComponent, deleteSelectedComponent]
+    [
+      duplicateSelectedComponent,
+      copySelectedComponent,
+      deleteSelectedComponent,
+      startInlineText
+    ]
   );
   // Designer keyboard shortcuts: Ctrl+D duplicate, Ctrl+C/V copy/paste,
   // Delete remove, Ctrl+Arrow move. Skipped while typing in any form control
@@ -16923,7 +18927,7 @@ function FormStudioBuilderMain(
       targetKey?: string,
       placement: DropPlacement = "after",
       explicitSectionColumn?: number,
-      blockStylePreset?: FormComponent["blockStyle"]
+      blockStylePreset?: PalettePreset
     ) => {
       const preset =
         type === "contentBlock" && blockStylePreset
@@ -16970,7 +18974,7 @@ function FormStudioBuilderMain(
           targetKey,
           placement
         );
-        const component: FormComponent = {
+        const baseComponent: FormComponent = {
           id: makeId("cmp"),
           key,
           label,
@@ -17006,6 +19010,13 @@ function FormStudioBuilderMain(
           datagridColumns:
             type === "datagrid" ? createDefaultDataGridColumns(key) : undefined
         };
+        const component = withSigningDefaults(
+          baseComponent,
+          blockStylePreset,
+          placingForRef.current,
+          current.components,
+          current.builderOptions?.snapToResize !== false
+        );
         const next = [...current.components];
         next.splice(insertIndex, 0, component);
         setSelectedId(component.id);
@@ -17177,9 +19188,7 @@ function FormStudioBuilderMain(
       if (FIELD_TYPE_SET.has(type)) {
         addComponent(
           type,
-          BLOCK_STYLE_SET.has(newPresetPart as any)
-            ? (newPresetPart as FormComponent["blockStyle"])
-            : undefined
+          parsePalettePreset(newPresetPart)
         );
         return;
       }
@@ -17311,8 +19320,12 @@ function FormStudioBuilderMain(
     () =>
       viewModeIsViewer
         ? NO_DESIGNER_INSIGHT_SET
-        : computeDesignerInsights(definition.components, designerKnownTokens),
-    [viewModeIsViewer, definition.components, designerKnownTokens]
+        : computeDesignerInsights(
+            definition.components,
+            designerKnownTokens,
+            formSigners
+          ),
+    [viewModeIsViewer, definition.components, designerKnownTokens, formSigners]
   );
   const designerProblems = designerInsights.problems;
   const designerRelationByKey = useMemo<
@@ -17720,13 +19733,7 @@ function FormStudioBuilderMain(
     hasMissingMarksRef.current = missingRequiredKeys.length > 0;
     const wanted = new Set<HTMLElement>();
     missingRequiredKeys.forEach((key) => {
-      const control =
-        document.getElementById(`${instanceIdPrefix}_${key}`) ||
-        root.querySelector<HTMLElement>(`[id^="${instanceIdPrefix}_${key}"]`);
-      const field =
-        control && root.contains(control)
-          ? (control.closest(".rjsf-field") as HTMLElement | null)
-          : null;
+      const { control, field } = findFillFormField(root, instanceIdPrefix, key);
       if (!field) {
         return;
       }
@@ -17755,15 +19762,16 @@ function FormStudioBuilderMain(
   // focused or changed. Runs after every render, like the marks above, and
   // only while the lock is on (plus once after it goes off, to clear).
   const hadLockedFieldsRef = useRef<boolean>(false);
+  const hasLockedFields = lockClientAnswers || Boolean(clientOwnerLockedIds);
   useEffect(() => {
-    if (!lockClientAnswers && !hadLockedFieldsRef.current) {
+    if (!hasLockedFields && !hadLockedFieldsRef.current) {
       return;
     }
     const root = viewerFillRef.current;
     if (!root) {
       return;
     }
-    hadLockedFieldsRef.current = lockClientAnswers;
+    hadLockedFieldsRef.current = hasLockedFields;
     root
       .querySelectorAll<HTMLElement>(".rjsf-builder__field--locked")
       .forEach((field) => {
@@ -18211,6 +20219,32 @@ function FormStudioBuilderMain(
       ))}
     </div>
   );
+  // Design mode: on the head line beside Design | Preview (0.17.2), not a row of its own.
+  const simulateRulesToggle = (
+                <label className="rjsf-builder__toggle">
+                  
+                  <input
+                    type="checkbox"
+                    checked={simulateRules}
+                    onChange={(event) =>
+                      setSimulateRules(event.target.checked)
+                    }
+                  />
+                  <span className="rjsf-builder__toggle-label">
+                    
+                    Simulate visibility rules{" "}
+                    <span
+                      className="rjsf-builder__tooltip-icon"
+                      tabIndex={0}
+                      title="Off: every field renders here so you can reach rule-gated ones (marked with a Shown when note). On: the canvas hides and shows fields exactly as the runtime will."
+                      aria-label="Off: every field renders here so you can reach rule-gated ones. On: the canvas behaves like the runtime."
+                    >
+                      
+                      ?
+                    </span>
+                  </span>
+                </label>
+  );
   const canvasHead = !isViewer ? (
     <div className="rjsf-builder__canvas-head" data-fs-canvas-head="">
       {renderSegment("Canvas mode", "data-fs-canvas-mode", [
@@ -18234,6 +20268,7 @@ function FormStudioBuilderMain(
           }
         }
       ])}
+      {!previewActive && builderTab === "designer" ? simulateRulesToggle : null}
       {previewActive ? (
         <Fragment>
           {renderSegment("Preview width", "data-fs-preview-width", [
@@ -18287,12 +20322,22 @@ function FormStudioBuilderMain(
     </div>
   ) : null;
   return (
+    <FsSigningContext.Provider value={signingContextValue}>
     <div
       className={className}
       style={rootStyle}
       tabIndex={props.tabIndex}
       ref={setRootNode}
+      data-fs-instance={instanceIdPrefix}
     >
+      {isViewer ? (
+        <TurnHost
+          turnFor={props.turnFor}
+          turnStart={props.turnStart}
+          onTurnFinish={props.onTurnFinish}
+          tokens={tokenContext}
+        />
+      ) : null}
       <WidgetToasts attr={props.toastMessageAttr} />
       {" "}
       {!isViewer || showViewerHeader ? (
@@ -18678,7 +20723,49 @@ function FormStudioBuilderMain(
                 FormStudio editor page renders its own jump button in the
                 Sections panel, so this one was a duplicate (Bill request). */}
             {" "}
+            {priorMarks ? (
+              <div className="rjsf-builder__prior-banner" data-fs-prior-banner="">
+                <div className="rjsf-builder__prior-banner-text" role="status">
+                  Started from{" "}
+                  {clean(source?.priorSourceTextAttr?.value) ? (
+                    <strong>{clean(source?.priorSourceTextAttr?.value)}</strong>
+                  ) : (
+                    "an earlier document"
+                  )}
+                  . {describePriorCounts(priorMarks)}
+                </div>
+                {renderSegment("Show answers", "data-fs-prior-filter", [
+                  {
+                    value: "all",
+                    label: "All",
+                    active: !activePriorFilter,
+                    onSelect: () => setPriorFilter(null)
+                  },
+                  {
+                    value: "carried",
+                    label: "Carried forward",
+                    active: activePriorFilter?.mode === "carried",
+                    onSelect: () =>
+                      setPriorFilter({
+                        mode: "carried",
+                        keys: priorKeysInStates(priorMarks, ["carried"])
+                      })
+                  },
+                  {
+                    value: "changes",
+                    label: "Changes",
+                    active: activePriorFilter?.mode === "changes",
+                    onSelect: () =>
+                      setPriorFilter({
+                        mode: "changes",
+                        keys: priorKeysInStates(priorMarks, ["updated", "new"])
+                      })
+                  }
+                ])}
+              </div>
+            ) : null}
             <FsLiveContext.Provider value={viewerLiveValues}>
+            <FsPriorContext.Provider value={priorFieldValues}>
             <Form
               schema={schema as any}
               uiSchema={uiSchema as any}
@@ -18730,6 +20817,7 @@ function FormStudioBuilderMain(
                 date: DateInputWidget,
                 datetime: DateTimeInputWidget,
                 signatureCanvas: SignatureWidget,
+                signerPlace: SignerPlaceWidget,
                 contentBlock: ContentBlockWidget,
                 systemDatagrid2Placeholder: SystemDatagrid2PlaceholderWidget,
                 scoreTotal: ScoreTotalWidget,
@@ -18762,6 +20850,7 @@ function FormStudioBuilderMain(
                 aria-hidden="true"
               />{" "}
             </Form>
+            </FsPriorContext.Provider>
             </FsLiveContext.Provider>{" "}
             {viewerSnippets.length ? (
               <SnippetsLayer
@@ -18908,217 +20997,344 @@ function FormStudioBuilderMain(
                   </button>{" "}
                 </div>{" "}
                 {!leftPanelCollapsed && showPalettePanel ? (
-                  <div className="rjsf-builder__block">
-                    {" "}
-                    <div className="rjsf-builder__title">Toolbox</div>{" "}
-                    <label className="rjsf-builder__field">
-                      {" "}
-                      <span>Search toolbox</span>{" "}
-                      <input
-                        className="rjsf-builder__input"
-                        placeholder="Find question type..."
-                        value={paletteFilter}
-                        onChange={(event) =>
-                          setPaletteFilter(event.target.value)
-                        }
-                      />{" "}
-                    </label>{" "}
-                    <div className="rjsf-builder__palette">
-                      {" "}
-                      {showLayoutTools ? (
-                        <Fragment>
-                          {" "}
-                          <div className="rjsf-builder__subtitle">
-                            Layout
-                          </div>{" "}
-                          {filteredLayoutTemplates.map((item) => (
-                            <button
-                              key={item.type}
-                              type="button"
-                              className="rjsf-builder__button rjsf-builder__button--ghost"
-                              draggable
-                              onDragStart={(event) =>
-                                setDragData(
-                                  event.dataTransfer,
-                                  DRAG_TYPE_LAYOUT,
-                                  item.type
-                                )
-                              }
-                              onClick={() => addLayoutTemplate(item.type)}
-                            >
-                              {" "}
-                              + {item.label}{" "}
-                            </button>
-                          ))}{" "}
-                        </Fragment>
-                      ) : null}{" "}
-                      <div className="rjsf-builder__subtitle">Questions</div>{" "}
-                      {filteredFieldGroups.map((group) => (
+                  <div className="rjsf-builder__block fs-toolbox">
+                    <input
+                      className="rjsf-builder__input fs-toolbox__search"
+                      type="search"
+                      placeholder="Find a tool…"
+                      aria-label="Find a tool"
+                      title="Find a tool by its name, the name it had before, or its group"
+                      value={paletteFilter}
+                      onChange={(event) =>
+                        setPaletteFilter(event.target.value)
+                      }
+                    />
+                    <div className="rjsf-builder__palette fs-toolbox__groups">
+                      {formSigners ? (
                         <div
-                          key={group.key}
-                          className="rjsf-builder__palette-group"
+                          className={`fs-tb-placing fs-signer--${
+                            signerKindOfKey(placingFor) || "anyone"
+                          }`}
                         >
-                          {" "}
-                          <div className="rjsf-builder__subtitle">
-                            {" "}
-                            {group.label}{" "}
-                          </div>{" "}
-                          {group.items.map((item) => (
-                            <button
-                              key={item.type}
-                              type="button"
-                              className="rjsf-builder__button"
-                              draggable
-                              onDragStart={(event) =>
-                                setDragData(
-                                  event.dataTransfer,
-                                  DRAG_TYPE_NEW,
-                                  item.type
-                                )
+                          <div className="fs-tb-head">Placing for</div>
+                          <div className="fs-tb-for">
+                            <span className="fs-tb-dot" aria-hidden="true" />
+                            <select
+                              className="fs-tb-for__select"
+                              value={placingFor}
+                              aria-label="Placing for"
+                              title="Who the next thing you place belongs to"
+                              onChange={(event) =>
+                                setPlacingChoice(event.target.value)
                               }
-                              onClick={() => addComponent(item.type)}
                             >
-                              {" "}
-                              + {item.label}{" "}
-                            </button>
-                          ))}{" "}
+                              {formSigners.map((signer) => (
+                                <option key={signer.key} value={signer.key}>
+                                  {signer.title}
+                                </option>
+                              ))}
+                              <option value="">Anyone, not tracked</option>
+                            </select>
+                          </div>
+                          <div className="fs-tb-count">
+                            {placingCountText(placingFor, definition.components)}
+                          </div>
                         </div>
-                      ))}{" "}
+                      ) : null}
+                      {filteredFillsIn.length ? (
+                        <div className="fs-tb-group" data-fs-tool-group="fills">
+                          <div className="fs-tb-head">
+                            {TOOL_GROUPS.fillsIn.label}
+                          </div>
+                          {filteredFillsIn.map((type) => {
+                            const meta = FIELD_TOOL_META[type];
+                            const owned =
+                              Boolean(placingFor) &&
+                              canHaveOwner({ type, repeatGroup: undefined });
+                            return renderTool({
+                              id: `fill-${type}`,
+                              chip: meta.chip,
+                              label: meta.label,
+                              tooltip: owned
+                                ? `${meta.tooltip}. ${signerTitle(
+                                    placingFor
+                                  )} fills it in during their turn.`
+                                : meta.tooltip,
+                              dragType: DRAG_TYPE_NEW,
+                              dragValue: type,
+                              onAdd: () => addComponent(type as FieldType),
+                              className: owned
+                                ? `fs-tool--owned fs-signer--${
+                                    signerKindOfKey(placingFor) || "other"
+                                  }`
+                                : undefined
+                            });
+                          })}
+                        </div>
+                      ) : null}
+                      {formSigners && filteredSigningParts.length ? (
+                        <div
+                          className="fs-tb-group fs-sign-palette"
+                          data-fs-tool-group="signs"
+                        >
+                          <div className="fs-tb-head">
+                            {TOOL_GROUPS.signs.label}
+                          </div>
+                          {filteredSigningParts.map((part) =>
+                            renderTool({
+                              id: `sign-${part}`,
+                              chip: SIGN_TOOL_META[part].chip,
+                              label: PART_LABEL[part],
+                              tooltip: SIGN_TOOL_META[part].tooltip,
+                              dragType: DRAG_TYPE_NEW,
+                              dragValue: `signature|${part}`,
+                              onAdd: () => addComponent("signature", part),
+                              disabledReason:
+                                !placingFor && part !== "signature"
+                                  ? "Choose a signer under Placing for first. Anyone, not tracked has only signature boxes."
+                                  : undefined,
+                              className: `fs-sign-palette__item fs-signer--${
+                                signerKindOfKey(placingFor) || "anyone"
+                              }`
+                            })
+                          )}
+                          {formSigners.length === 0 ? (
+                            <div className="rjsf-builder__help">
+                              This form has no signers yet. Add one in the
+                              Signers card to place initials, a date signed or
+                              a printed name.
+                            </div>
+                          ) : null}
+                        </div>
+                      ) : null}
                       {filteredFormattingPresets.length ? (
-                        <Fragment>
-                          {" "}
-                          <div className="rjsf-builder__subtitle">
-                            Formatting
-                          </div>{" "}
-                          {filteredFormattingPresets.map((item) => (
-                            <button
-                              key={item.blockStyle}
-                              type="button"
-                              className="rjsf-builder__button"
-                              draggable
-                              onDragStart={(event) =>
-                                setDragData(
-                                  event.dataTransfer,
-                                  DRAG_TYPE_NEW,
-                                  `contentBlock|${item.blockStyle}`
-                                )
-                              }
-                              onClick={() =>
+                        <div className="fs-tb-group" data-fs-tool-group="content">
+                          <div className="fs-tb-head">
+                            {TOOL_GROUPS.formContent.label}
+                          </div>
+                          {filteredFormattingPresets.map((item) => {
+                            const meta = FORM_CONTENT_META[item.blockStyle];
+                            return renderTool({
+                              id: `content-${item.blockStyle}`,
+                              chip: meta ? meta.chip : "TX",
+                              label: meta ? meta.label : item.label,
+                              tooltip: meta ? meta.tooltip : item.label,
+                              dragType: DRAG_TYPE_NEW,
+                              dragValue: `contentBlock|${item.blockStyle}`,
+                              onAdd: () =>
                                 addComponent("contentBlock", item.blockStyle)
-                              }
-                            >
-                              {" "}
-                              + {item.label}{" "}
-                            </button>
-                          ))}{" "}
-                        </Fragment>
-                      ) : null}{" "}
-                      {filteredSystemTemplates.length ? (
-                        <Fragment>
-                          {" "}
-                          <div className="rjsf-builder__subtitle">
-                            {" "}
-                            System templates{" "}
-                          </div>{" "}
-                          {filteredSystemTemplates.map((item) => (
-                            <button
-                              key={item.type}
-                              type="button"
-                              className="rjsf-builder__button rjsf-builder__button--ghost"
-                              draggable
-                              onDragStart={(event) =>
-                                setDragData(
-                                  event.dataTransfer,
-                                  DRAG_TYPE_SYSTEM,
-                                  item.type
-                                )
-                              }
-                              onClick={() => addSystemTemplate(item.type)}
-                            >
-                              {" "}
-                              + {item.label}{" "}
-                            </button>
-                          ))}{" "}
-                        </Fragment>
-                      ) : null}{" "}
-                      {filteredSharedFields.length ? (
-                        <Fragment>
-                          {" "}
-                          <div className="rjsf-builder__subtitle">
-                            {" "}
-                            Shared fields{" "}
-                          </div>{" "}
-                          {filteredSharedFields.map((item) => (
-                            <button
-                              key={item.tokenKey}
-                              type="button"
-                              className="rjsf-builder__button rjsf-builder__button--ghost rjsf-builder__button--shared"
-                              draggable
-                              title={
-                                item.canonical
-                                  ? `Canonical shared field (${item.tokenKey}) - any form carrying it can update the shared value.`
-                                  : `Reads from "${item.sourceCode || "shared registry"}" (${item.tokenKey}) - values typed on other forms do not update it.`
-                              }
-                              onDragStart={(event) =>
-                                setDragData(
-                                  event.dataTransfer,
-                                  DRAG_TYPE_SHARED,
-                                  item.tokenKey
-                                )
-                              }
-                              onClick={() => addSharedField(item)}
-                            >
-                              {" "}
-                              + {item.label}{" "}
-                              <span className="rjsf-builder__shared-owner">
-                                {item.canonical
-                                  ? "canonical"
-                                  : `reads from ${item.sourceCode || "shared registry"}`}
-                              </span>{" "}
-                            </button>
-                          ))}{" "}
-                        </Fragment>
-                      ) : null}{" "}
-                      {filteredClientFields.length ? (
-                        <Fragment>
-                          {" "}
-                          <div className="rjsf-builder__subtitle">
-                            {" "}
-                            Client fields{" "}
-                          </div>{" "}
-                          {filteredClientFields.map((item) => (
-                            <button
-                              key={item.tokenKey}
-                              type="button"
-                              className="rjsf-builder__button rjsf-builder__button--ghost rjsf-builder__button--shared"
-                              draggable
-                              title={`Prefills from client data (${item.tokenKey}) when the form opens; the user can edit the value.`}
-                              onDragStart={(event) =>
-                                setDragData(
-                                  event.dataTransfer,
-                                  DRAG_TYPE_CLIENT,
-                                  item.tokenKey
-                                )
-                              }
-                              onClick={() => addClientField(item)}
-                            >
-                              {" "}
-                              + {item.label}{" "}
-                              <span className="rjsf-builder__shared-owner">
-                                prefills from client
-                              </span>{" "}
-                            </button>
-                          ))}{" "}
-                        </Fragment>
-                      ) : null}{" "}
-                      {!filteredLayoutTemplates.length &&
-                      !filteredSystemTemplates.length &&
-                      !filteredFieldGroups.length ? (
-                        <div className="rjsf-builder__empty">
-                          {" "}
-                          No toolbox items match your search.{" "}
+                            });
+                          })}
                         </div>
-                      ) : null}{" "}
+                      ) : null}
+                      {filteredClientDataPinned.length ||
+                      filteredClientFields.length ||
+                      (tokenCatalog.length &&
+                        (!toolboxFilter ||
+                          toolMatches(
+                            toolboxFilter,
+                            TOOL_GROUPS.clientData.label,
+                            ...TOOL_GROUPS.clientData.aliases
+                          ))) ? (
+                        <div
+                          className="fs-tb-group fs-tb-group--token"
+                          data-fs-tool-group="client-data"
+                        >
+                          <div className="fs-tb-head fs-tb-head--token">
+                            {TOOL_GROUPS.clientData.label}
+                            <span className="fs-tb-badge">auto-filled</span>
+                          </div>
+                          {filteredClientDataPinned.map((item) =>
+                            renderTool({
+                              id: `data-${item.key}`,
+                              chip: tokenChip(item.kind),
+                              label: item.label,
+                              tooltip: `Prints ${item.label.toLowerCase()} on the form. It fills itself; nobody answers it.`,
+                              dragType: DRAG_TYPE_NEW,
+                              dragValue: `contentBlock|${clientDataPreset(
+                                item.key,
+                                item.label
+                              )}`,
+                              onAdd: () =>
+                                addComponent(
+                                  "contentBlock",
+                                  clientDataPreset(item.key, item.label)
+                                ),
+                              className: "fs-tool--token"
+                            })
+                          )}
+                          {tokenCatalog.length ? (
+                            <div className="fs-tb-more">
+                              <button
+                                type="button"
+                                className="rjsf-builder__button fs-tool fs-tool--more"
+                                aria-expanded={clientDataPickerOpen}
+                                onClick={() => {
+                                  setClientDataPickerOpen((open) => !open);
+                                  setClientDataPickerSearch("");
+                                }}
+                              >
+                                <span className="fs-tool__text">
+                                  More client data…
+                                </span>
+                              </button>
+                              {clientDataPickerOpen ? (
+                                <div
+                                  className="fs-tb-picker"
+                                  role="dialog"
+                                  aria-label="More client data"
+                                >
+                                  <input
+                                    className="rjsf-builder__input"
+                                    type="search"
+                                    placeholder="Find client data…"
+                                    aria-label="Find client data"
+                                    value={clientDataPickerSearch}
+                                    autoFocus
+                                    onChange={(event) =>
+                                      setClientDataPickerSearch(
+                                        event.target.value
+                                      )
+                                    }
+                                    onKeyDown={(event) => {
+                                      if (event.key === "Escape") {
+                                        setClientDataPickerOpen(false);
+                                      }
+                                    }}
+                                  />
+                                  <div className="fs-tb-picker__list">
+                                    {clientDataPickerItems.length ? (
+                                      clientDataPickerItems.map((token) => (
+                                        <button
+                                          key={token.key}
+                                          type="button"
+                                          className="fs-tb-picker__item"
+                                          title={`Prints ${token.label.toLowerCase()} on the form ({${token.key}})`}
+                                          onClick={() => {
+                                            addComponent(
+                                              "contentBlock",
+                                              clientDataPreset(
+                                                token.key,
+                                                token.label
+                                              )
+                                            );
+                                            setClientDataPickerOpen(false);
+                                          }}
+                                        >
+                                          <span className="fs-tool__chip" aria-hidden="true">
+                                            {tokenChip(token.kind)}
+                                          </span>
+                                          <span>{token.label}</span>
+                                        </button>
+                                      ))
+                                    ) : (
+                                      <div className="rjsf-builder__empty">
+                                        No client data matches your search.
+                                      </div>
+                                    )}
+                                  </div>
+                                </div>
+                              ) : null}
+                            </div>
+                          ) : null}
+                          {filteredClientFields.length ? (
+                            <Fragment>
+                              <div className="fs-tb-sub">Staff can edit</div>
+                              {filteredClientFields.map((item) =>
+                                renderTool({
+                                  id: `client-field-${item.tokenKey}`,
+                                  chip: tokenChip("client"),
+                                  label: item.label,
+                                  tooltip: `Prefills from client data (${item.tokenKey}) when the form opens; the user can edit the value.`,
+                                  dragType: DRAG_TYPE_CLIENT,
+                                  dragValue: item.tokenKey,
+                                  onAdd: () => addClientField(item),
+                                  className: "fs-tool--client-field",
+                                  sub: "prefills from client"
+                                })
+                              )}
+                            </Fragment>
+                          ) : null}
+                        </div>
+                      ) : null}
+                      {showLayoutTools && filteredLayoutTemplates.length ? (
+                        <div className="fs-tb-group" data-fs-tool-group="layout">
+                          <div className="fs-tb-head">
+                            {TOOL_GROUPS.layout.label}
+                          </div>
+                          {filteredLayoutTemplates.map((item) =>
+                            renderTool({
+                              id: `layout-${item.type}`,
+                              chip: item.type === "layout_section" ? "SEC" : "DG",
+                              label:
+                                item.type === "layout_section"
+                                  ? "Section"
+                                  : item.label,
+                              tooltip:
+                                item.type === "layout_section"
+                                  ? "A section that groups questions under a title"
+                                  : "A section laid out as compact rows",
+                              dragType: DRAG_TYPE_LAYOUT,
+                              dragValue: item.type,
+                              onAdd: () => addLayoutTemplate(item.type)
+                            })
+                          )}
+                        </div>
+                      ) : null}
+                      {filteredSystemTemplates.length ? (
+                        <div className="fs-tb-group" data-fs-tool-group="chart-tables">
+                          <div className="fs-tb-head">
+                            {TOOL_GROUPS.chartTables.label}
+                          </div>
+                          {filteredSystemTemplates.map((item) =>
+                            renderTool({
+                              id: `system-${item.type}`,
+                              chip: "TBL",
+                              label: item.label,
+                              tooltip: `${item.label} from the client's chart`,
+                              dragType: DRAG_TYPE_SYSTEM,
+                              dragValue: item.type,
+                              onAdd: () => addSystemTemplate(item.type)
+                            })
+                          )}
+                        </div>
+                      ) : null}
+                      {filteredSharedFields.length ? (
+                        <div className="fs-tb-group" data-fs-tool-group="shared">
+                          <div className="fs-tb-head">
+                            {TOOL_GROUPS.sharedFields.label}
+                          </div>
+                          {filteredSharedFields.map((item) =>
+                            renderTool({
+                              id: `shared-${item.tokenKey}`,
+                              chip: "SH",
+                              label: item.label,
+                              tooltip: item.canonical
+                                ? `Canonical shared field (${item.tokenKey}) - any form carrying it can update the shared value.`
+                                : `Reads from "${item.sourceCode || "shared registry"}" (${item.tokenKey}) - values typed on other forms do not update it.`,
+                              dragType: DRAG_TYPE_SHARED,
+                              dragValue: item.tokenKey,
+                              onAdd: () => addSharedField(item),
+                              className: "fs-tool--shared",
+                              sub: item.canonical
+                                ? "canonical"
+                                : `reads from ${item.sourceCode || "shared registry"}`
+                            })
+                          )}
+                        </div>
+                      ) : null}
+                      {!filteredFillsIn.length &&
+                      !(formSigners && filteredSigningParts.length) &&
+                      !filteredFormattingPresets.length &&
+                      !filteredClientDataPinned.length &&
+                      !filteredClientFields.length &&
+                      !(showLayoutTools && filteredLayoutTemplates.length) &&
+                      !filteredSystemTemplates.length &&
+                      !filteredSharedFields.length ? (
+                        <div className="rjsf-builder__empty">
+                          No tools match your search.
+                        </div>
+                      ) : null}
                     </div>{" "}
                     <div className="rjsf-builder__help">
                       {" "}
@@ -19217,7 +21433,6 @@ function FormStudioBuilderMain(
             {showPreviewPanel ? (
               <section className="rjsf-builder__panel rjsf-builder__panel--preview">
                 {" "}
-                <div className="rjsf-builder__title">Live preview</div>{" "}
                 {canvasHead}{" "}
                 {canvasMode === "preview" ? (
                   previewCanvas
@@ -19229,29 +21444,7 @@ function FormStudioBuilderMain(
                   (third, half or full). Drag section corner grips to resize
                   section columns.{" "}
                 </div>{" "}
-                <label className="rjsf-builder__toggle">
-                  {" "}
-                  <input
-                    type="checkbox"
-                    checked={simulateRules}
-                    onChange={(event) =>
-                      setSimulateRules(event.target.checked)
-                    }
-                  />{" "}
-                  <span className="rjsf-builder__toggle-label">
-                    {" "}
-                    Simulate visibility rules{" "}
-                    <span
-                      className="rjsf-builder__tooltip-icon"
-                      tabIndex={0}
-                      title="Off: every field renders here so you can reach rule-gated ones (marked with a Shown when note). On: the canvas hides and shows fields exactly as the runtime will."
-                      aria-label="Off: every field renders here so you can reach rule-gated ones. On: the canvas behaves like the runtime."
-                    >
-                      {" "}
-                      ?{" "}
-                    </span>{" "}
-                  </span>{" "}
-                </label>{" "}
+                <FsInlineTextContext.Provider value={inlineTextValue}>
                 <Form
                   schema={designerPreviewSchema as any}
                   uiSchema={uiSchema as any}
@@ -19279,6 +21472,8 @@ function FormStudioBuilderMain(
                     onPreviewMoveComponent: moveComponentToSection,
                     onPreviewSelectKey,
                     onPreviewFieldAction,
+                    editableTextKeys,
+                    inlineTextKey,
                     designerInsightsByKey: designerInsights.insightsByKey,
                     designerShowProblems: checkActive,
                     designerRelationByKey,
@@ -19310,6 +21505,7 @@ function FormStudioBuilderMain(
                     date: DateInputWidget,
                 datetime: DateTimeInputWidget,
                     signatureCanvas: SignatureWidget,
+                    signerPlace: SignerPlaceWidget,
                     contentBlock: ContentBlockWidget,
                     systemDatagrid2Placeholder: SystemDatagrid2PlaceholderWidget,
                 scoreTotal: ScoreTotalWidget,
@@ -19336,6 +21532,7 @@ function FormStudioBuilderMain(
                     aria-hidden="true"
                   />{" "}
                 </Form>{" "}
+                </FsInlineTextContext.Provider>
                 </Fragment>
                 )}
               </section>
@@ -19503,6 +21700,24 @@ function FormStudioBuilderMain(
                       </div>
                     )}
                   </div>
+                ) : selectedComponent &&
+                  selectedComponent.type === "signature" ? (
+                  <SigningPropertiesPanel
+                    key={`sign-${selectedComponent.id}`}
+                    component={selectedComponent}
+                    components={definition.components}
+                    signers={formSigners}
+                    onChange={(patch) =>
+                      updateDefinition((current) => ({
+                        ...current,
+                        components: current.components.map((component) =>
+                          component.id === selectedComponent.id
+                            ? { ...component, ...patch }
+                            : component
+                        )
+                      }))
+                    }
+                  />
                 ) : selectedComponent ? (
                   <div className="rjsf-builder__form">
                     {" "}
@@ -20179,6 +22394,28 @@ function FormStudioBuilderMain(
                                           : undefined,
                                       sumSources: isTotalType
                                         ? component.sumSources
+                                        : undefined,
+                                      // signing place properties belong to
+                                      // a signature only
+                                      signer:
+                                        nextType === "signature"
+                                          ? component.signer
+                                          : undefined,
+                                      signPart:
+                                        nextType === "signature"
+                                          ? component.signPart
+                                          : undefined,
+                                      placeNo:
+                                        nextType === "signature"
+                                          ? component.placeNo
+                                          : undefined,
+                                      // "Filled in by" a signer: simple
+                                      // questions only
+                                      owner: canHaveOwner({
+                                        type: nextType,
+                                        repeatGroup: component.repeatGroup
+                                      })
+                                        ? component.owner
                                         : undefined
                                     };
                                   }
@@ -21032,86 +23269,142 @@ function FormStudioBuilderMain(
                                   }));
                                 }}
                               >
-                                <option value="paragraph">Paragraph</option>
-                                <option value="heading1">Heading</option>
-                                <option value="heading2">Subheading</option>
-                                <option value="divider">Divider</option>
-                                <option value="spacer">Spacer</option>
+                                <option value="paragraph">
+                                  {FORM_CONTENT_META.paragraph.label}
+                                </option>
+                                {FORMATTING_PRESETS.filter(
+                                  (preset) => preset.blockStyle !== "paragraph"
+                                ).map((preset) => (
+                                  <option
+                                    key={preset.blockStyle}
+                                    value={preset.blockStyle}
+                                  >
+                                    {FORM_CONTENT_META[preset.blockStyle]
+                                      ?.label || preset.label}
+                                  </option>
+                                ))}
                               </select>{" "}
                             </label>{" "}
-                            {selectedComponent.blockStyle === "divider" ||
-                            selectedComponent.blockStyle === "spacer" ? (
-                              selectedComponent.blockStyle === "divider" ? (
+                            {selectedBlockStyle === "pageBreak" ? (
+                              <div className="rjsf-builder__help">
+                                Starts a new page in the PDF here. Not shown
+                                to the person filling in the form. (Wizard
+                                fill mode splits the screen by section; it
+                                does not change the PDF pages.)
+                              </div>
+                            ) : selectedBlockStyle === "divider" ? (
+                              <div className="rjsf-builder__help">
+                                Draws a horizontal rule in the form. No text,
+                                no document output.
+                              </div>
+                            ) : selectedBlockStyle === "spacer" ? (
+                              <Fragment>
                                 <div className="rjsf-builder__help">
-                                  Draws a horizontal rule in the form. No text,
-                                  no document output.
+                                  Adds vertical space in the form, and the
+                                  same in the preview and PDF.
                                 </div>
-                              ) : (
-                                <Fragment>
-                                  <div className="rjsf-builder__help">
-                                    Adds vertical space in the form, and the
-                                    same in the preview and PDF.
-                                  </div>
-                                  <label className="rjsf-builder__field">
-                                    <span>Space in the document</span>
-                                    <select
-                                      className="rjsf-builder__select"
-                                      value={
-                                        selectedComponent.outputSpaceBefore ||
-                                        "small"
-                                      }
-                                      onChange={(event) => {
-                                        const nextSpace = resolveOutputSpace(
-                                          event.target.value
-                                        );
-                                        updateDefinition((current) => ({
-                                          ...current,
-                                          components: current.components.map(
-                                            (component) =>
-                                              component.id ===
-                                              selectedComponent.id
-                                                ? {
-                                                    ...component,
-                                                    outputSpaceBefore: nextSpace
-                                                  }
-                                                : component
-                                          )
-                                        }));
-                                      }}
-                                    >
-                                      <option value="small">A little</option>
-                                      <option value="large">More</option>
-                                    </select>
-                                  </label>
-                                </Fragment>
-                              )
+                                <label className="rjsf-builder__field">
+                                  <span>Space in the document</span>
+                                  <select
+                                    className="rjsf-builder__select"
+                                    value={
+                                      selectedComponent.outputSpaceBefore ||
+                                      "small"
+                                    }
+                                    onChange={(event) => {
+                                      const nextSpace = resolveOutputSpace(
+                                        event.target.value
+                                      );
+                                      updateDefinition((current) => ({
+                                        ...current,
+                                        components: current.components.map(
+                                          (component) =>
+                                            component.id ===
+                                            selectedComponent.id
+                                              ? {
+                                                  ...component,
+                                                  outputSpaceBefore: nextSpace
+                                                }
+                                              : component
+                                        )
+                                      }));
+                                    }}
+                                  >
+                                    <option value="small">A little</option>
+                                    <option value="large">More</option>
+                                  </select>
+                                </label>
+                              </Fragment>
                             ) : (
                             <div className="rjsf-builder__field">
                               {" "}
                               <span>Content</span>{" "}
-                              <RichTemplateEditor
-                                value={selectedComponent.contentText || ""}
-                                ariaLabel="Content block text"
-                                placeholder="Write the text shown on the form. Use H / h for a header or subheader, or format selected text."
-                                onChange={(next) =>
-                                  updateDefinition((current) => ({
-                                    ...current,
-                                    components: current.components.map(
-                                      (component) =>
-                                        component.id === selectedComponent.id
-                                          ? {
-                                              ...component,
-                                              contentText: next
-                                            }
-                                          : component
-                                    )
-                                  }))
-                                }
-                              />{" "}
+                              <div
+                                className={`rjsf-builder__text-summary${
+                                  inlineTextId === selectedComponent.id
+                                    ? " is-editing"
+                                    : ""
+                                }`}
+                              >
+                                {inlineTextId === selectedComponent.id ? (
+                                  <div className="rjsf-builder__text-summary-state">
+                                    Editing on the form. Type straight into
+                                    the text there, at the width it prints.
+                                  </div>
+                                ) : richTextExcerpt(
+                                    selectedComponent.contentText || ""
+                                  ) ? (
+                                  <div className="rjsf-builder__text-summary-excerpt">
+                                    {richTextExcerpt(
+                                      selectedComponent.contentText || ""
+                                    )}
+                                  </div>
+                                ) : (
+                                  <div className="rjsf-builder__text-summary-empty">
+                                    No text yet.
+                                  </div>
+                                )}
+                                <div className="rjsf-builder__text-summary-meta">
+                                  {richTextWordCount(
+                                    selectedComponent.contentText || ""
+                                  ).toLocaleString()}{" "}
+                                  words
+                                </div>
+                                <div className="rjsf-builder__text-summary-actions">
+                                  {inlineTextId === selectedComponent.id ? (
+                                    <button
+                                      type="button"
+                                      className="rjsf-builder__button rjsf-builder__button--small"
+                                      onClick={stopInlineText}
+                                    >
+                                      Done editing
+                                    </button>
+                                  ) : showPreviewPanel ? (
+                                    <button
+                                      type="button"
+                                      className="rjsf-builder__button rjsf-builder__button--small rjsf-builder__button--primary"
+                                      onClick={() =>
+                                        startInlineText(selectedComponent.id)
+                                      }
+                                    >
+                                      Edit on the form
+                                    </button>
+                                  ) : null}
+                                  <button
+                                    type="button"
+                                    className="rjsf-builder__button rjsf-builder__button--small rjsf-builder__text-summary-expand"
+                                    onClick={() =>
+                                      openTextWindow(selectedComponent.id)
+                                    }
+                                  >
+                                    {EXPAND_ICON}
+                                    <span>Open large editor</span>
+                                  </button>
+                                </div>
+                              </div>{" "}
                             </div>
                             )}{" "}
-                            {selectedComponent.blockStyle !== "divider" &&
-                            selectedComponent.blockStyle !== "spacer" ? (
+                            {!isLayoutBlock ? (
                               <div className="rjsf-builder__help">
                                 {" "}
                                 Static text rendered in the form. Tokens like{" "}
@@ -21352,11 +23645,9 @@ function FormStudioBuilderMain(
                                 aria-label="Answer placement"
                                 value={selectedComponentPlacementOverride || ""}
                                 onChange={(event) => {
-                                  const raw = event.target.value;
-                                  const nextPlacement =
-                                    raw === "under" || raw === "beside"
-                                      ? (raw as "under" | "beside")
-                                      : undefined;
+                                  const nextPlacement = resolveOutputPlacement(
+                                    event.target.value
+                                  );
                                   updateDefinition((current) => ({
                                     ...current,
                                     components: current.components.map(
@@ -21387,6 +23678,9 @@ function FormStudioBuilderMain(
                                 </option>
                                 <option value="under">
                                   {OUTPUT_LAYOUT_LABELS.above}
+                                </option>
+                                <option value="below">
+                                  {OUTPUT_LAYOUT_LABELS.below}
                                 </option>
                               </select>
                             </label>
@@ -22219,8 +24513,21 @@ function FormStudioBuilderMain(
                         >
                           {" "}
                           <option value="">None</option>{" "}
+                          {/* 0.15.1: "Current date" / "Current date/time" again (they fell out when the
+                              catalog was split by kind: computed tokens were never offered here) */}
+                          <optgroup label="Now">
+                            {computedTokenOptions.map((option) => (
+                              <option key={option.key} value={option.key}>
+                                {option.label}
+                              </option>
+                            ))}
+                          </optgroup>
                           {(selectedComponent.prefillTokenKey &&
                           !clientTokenOptions.some(
+                            (option) =>
+                              option.key === selectedComponent.prefillTokenKey
+                          ) &&
+                          !computedTokenOptions.some(
                             (option) =>
                               option.key === selectedComponent.prefillTokenKey
                           )
@@ -22239,8 +24546,9 @@ function FormStudioBuilderMain(
                           ))}{" "}
                         </select>{" "}
                         <span className="rjsf-builder__help">
-                          Prefills this field from client/document data when the
-                          form opens. Applied only while the field has no
+                          Prefills this field from client or document data, or
+                          with the current date or time, when the form opens.
+                          Applied only while the field has no
                           answer; nothing is saved until the user edits the
                           form.
                         </span>{" "}
@@ -23034,14 +25342,23 @@ function FormStudioBuilderMain(
                       <div className="rjsf-builder__split rjsf-builder__staff-only-setting">
                         {" "}
                         <label
-                          className="rjsf-builder__toggle"
-                          title="Staff only: hidden from the client when the client fills in this form"
+                          className="rjsf-builder__field"
+                          title="Who fills in this question"
                         >
                           {" "}
-                          <input
-                            type="checkbox"
-                            checked={selectedComponent.staffOnly === true}
-                            onChange={(event) =>
+                          <span>Filled in by</span>{" "}
+                          <select
+                            className="rjsf-builder__select"
+                            value={
+                              selectedComponent.staffOnly === true
+                                ? FILLED_BY_STAFF
+                                : selectedComponent.owner || ""
+                            }
+                            onChange={(event) => {
+                              const choice = event.target.value;
+                              const staffOnly = choice === FILLED_BY_STAFF;
+                              const owner =
+                                !staffOnly && choice ? choice : undefined;
                               updateDefinition((current) => ({
                                 ...current,
                                 components: current.components.map(
@@ -23052,27 +25369,74 @@ function FormStudioBuilderMain(
                                         selectedComponent.repeatGroup.key)
                                       ? {
                                           ...component,
-                                          staffOnly: event.target.checked
+                                          staffOnly: staffOnly
                                             ? true
-                                            : undefined
+                                            : undefined,
+                                          owner:
+                                            component.id ===
+                                              selectedComponent.id &&
+                                            canHaveOwner(component)
+                                              ? owner
+                                              : undefined
                                         }
                                       : component
                                 )
-                              }))
-                            }
-                          />{" "}
-                          <span>Staff only</span>{" "}
+                              }));
+                            }}
+                          >
+                            <option value="">Anyone</option>
+                            <option value={FILLED_BY_STAFF}>Staff only</option>
+                            {canHaveOwner(selectedComponent)
+                              ? (formSigners || []).map((signer) => (
+                                  <option key={signer.key} value={signer.key}>
+                                    {`${signer.title}, during their turn`}
+                                  </option>
+                                ))
+                              : null}
+                            {selectedComponent.owner &&
+                            !(formSigners || []).some(
+                              (signer) =>
+                                signer.key === selectedComponent.owner
+                            ) ? (
+                              <option value={selectedComponent.owner}>
+                                {`${signerTitle(
+                                  selectedComponent.owner
+                                )} (not a signer of this form)`}
+                              </option>
+                            ) : null}
+                          </select>{" "}
                         </label>{" "}
                         <div className="rjsf-builder__help">
-                          Staff only: hidden from the client when the client
-                          fills in this form.
-                          {selectedComponent.repeatGroup?.key
-                            ? " Applies to the whole repeatable group."
-                            : ""}
-                          {selectedComponent.required &&
-                          selectedComponent.staffOnly === true
-                            ? " Required: staff answer it before they sign."
-                            : ""}
+                          {selectedComponent.staffOnly === true ? (
+                            <Fragment>
+                              Staff only: hidden from the client when the
+                              client fills in this form.
+                              {selectedComponent.repeatGroup?.key
+                                ? " Applies to the whole repeatable group."
+                                : ""}
+                              {selectedComponent.required
+                                ? " Required: staff answer it before they sign."
+                                : ""}
+                            </Fragment>
+                          ) : selectedComponent.owner ? (
+                            `${signerTitle(
+                              selectedComponent.owner
+                            )} fills this in during their signing turn. Staff can fill it in first while drafting.${
+                              selectedComponent.required
+                                ? ` Required: ${signerTitle(
+                                    selectedComponent.owner
+                                  )} cannot finish signing without it.`
+                                : ""
+                            }`
+                          ) : (
+                            `Anyone: filled in while drafting, by staff or by the client when the client fills in this form.${
+                              canHaveOwner(selectedComponent) &&
+                              formSigners &&
+                              formSigners.length
+                                ? " Pick a signer to have them fill it in during their signing turn."
+                                : ""
+                            }`
+                          )}
                         </div>{" "}
                       </div>
                     ) : null}{" "}
@@ -23127,6 +25491,9 @@ function FormStudioBuilderMain(
                                     );
                                 return {
                                   ...component,
+                                  // a group's rows are one answer: no
+                                  // signer fills in one question of it
+                                  owner: undefined,
                                   repeatGroup: {
                                     key: fallbackKey,
                                     title: component.section || fallbackKey,
@@ -23941,6 +26308,76 @@ function FormStudioBuilderMain(
               </aside>
             ) : null}{" "}
           </div>{" "}
+          {textWindow && textWindowComponent ? (
+            <div className="rjsf-builder__modal-backdrop rjsf-builder__modal-backdrop--text">
+              <div
+                className="rjsf-builder__modal rjsf-builder__modal--text"
+                role="dialog"
+                aria-modal="true"
+                aria-label="Edit text"
+              >
+                <div className="rjsf-builder__modal-header">
+                  <div>
+                    <div className="rjsf-builder__title">Edit text</div>
+                    <div className="rjsf-builder__help">
+                      {[
+                        definition.title || "Untitled form",
+                        textWindowComponent.blockStyle === "heading1"
+                          ? "Heading"
+                          : textWindowComponent.blockStyle === "heading2"
+                          ? "Subheading"
+                          : "Fixed text",
+                        `${richTextWordCount(
+                          textWindowComponent.contentText || ""
+                        ).toLocaleString()} words`
+                      ].join(" · ")}
+                    </div>
+                  </div>
+                  <div className="rjsf-builder__modal-actions">
+                    <button
+                      type="button"
+                      className="rjsf-builder__button"
+                      onClick={() => closeTextWindow(false)}
+                    >
+                      Cancel
+                    </button>
+                    <button
+                      type="button"
+                      className="rjsf-builder__button rjsf-builder__button--primary"
+                      onClick={() => closeTextWindow(true)}
+                    >
+                      Done
+                    </button>
+                  </div>
+                </div>
+                <RichTemplateEditor
+                  variant="window"
+                  value={textWindowComponent.contentText || ""}
+                  ariaLabel="Text block text"
+                  placeholder="Write the text shown on the form. Use H / h for a header or subheader, or format selected text."
+                  autoFocus
+                  surfaceClassName={`rjsf-builder__content-block${
+                    textWindowComponent.blockStyle === "heading1"
+                      ? " rjsf-builder__content-block--heading1"
+                      : textWindowComponent.blockStyle === "heading2"
+                      ? " rjsf-builder__content-block--heading2"
+                      : ""
+                  }`}
+                  onEscape={() => closeTextWindow(true)}
+                  onChange={(next) => {
+                    const current = textWindowRef.current;
+                    if (current) {
+                      changeComponentText(current.id, next);
+                    }
+                  }}
+                />
+                <div className="rjsf-builder__modal-foot">
+                  Changes show on the form as you type. Esc closes and keeps
+                  them; Cancel puts the text back as it was.
+                </div>
+              </div>
+            </div>
+          ) : null}
           {showDatagridConfigModal && selectedComponent?.type === "datagrid" ? (
             <div
               className="rjsf-builder__modal-backdrop"
@@ -24474,6 +26911,7 @@ function FormStudioBuilderMain(
         </Fragment>
       )}{" "}
     </div>
+    </FsSigningContext.Provider>
   );
 }
 interface FsErrorBoundaryProps {

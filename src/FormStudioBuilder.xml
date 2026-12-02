@@ -95,6 +95,22 @@
                         <attributeType name="String" />
                     </attributeTypes>
                 </property>
+                <property key="priorAnswersJsonAttr" type="attribute" required="false">
+                    <caption>Prior answers JSON</caption>
+                    <category>Data</category>
+                    <description>Fill from Prior: the answers copied from the earlier document (baseline). Optional; when set, the viewer marks carried / updated / new answers for staff.</description>
+                    <attributeTypes>
+                        <attributeType name="String" />
+                    </attributeTypes>
+                </property>
+                <property key="priorSourceTextAttr" type="attribute" required="false">
+                    <caption>Prior source text</caption>
+                    <category>Data</category>
+                    <description>Shown in the banner, e.g. 'CCA · locked 10/14/2026 · J. Smith'.</description>
+                    <attributeTypes>
+                        <attributeType name="String" />
+                    </attributeTypes>
+                </property>
                 <property key="fieldCountAttr" type="attribute" required="false">
                     <caption>Field count</caption>
                     <category>Data</category>
@@ -515,6 +531,57 @@
             <category>Behavior</category>
             <description>Viewer fill form only: while this expression is true, only questions marked "Staff only" can be edited; every other question is shown locked and keeps its stored answer. For staff answering their questions after the client's answers were submitted. Defaults to false.</description>
             <returnType type="Boolean"/>
+        </property>
+
+        <property key="signersSource" type="datasource" isList="true" required="false">
+            <caption>Signers</caption>
+            <category>Signing</category>
+            <description>Designer: the form's signers in their order (for example FormStudio.DS_OverlayTemplate_Signers). Drives the Signing group of the toolbox ("Placing for"), the signer picker of a place and Check. Not bound: places already on the form keep working, but no signer can be picked.</description>
+        </property>
+        <property key="signerKeyAttr" type="attribute" dataSource="signersSource" required="false">
+            <caption>Signer: key</caption>
+            <category>Signing</category>
+            <description>The signer's key, for example sigline.client or sigline.staff.2 (Az_Configuration.SignatureOptions.TemplateLineKey). Rows without a valid key are left out.</description>
+            <attributeTypes>
+                <attributeType name="String" />
+            </attributeTypes>
+        </property>
+        <property key="signerTitleAttr" type="attribute" dataSource="signersSource" required="false">
+            <caption>Signer: title</caption>
+            <category>Signing</category>
+            <description>The name the customer gave the signer ("Client", "Witness"). Shown in the toolbox, on the places and in Check.</description>
+            <attributeTypes>
+                <attributeType name="String" />
+            </attributeTypes>
+        </property>
+        <property key="turnFor" type="enumeration" defaultValue="none" required="true">
+            <caption>Guided signing turn</caption>
+            <category>Signing</category>
+            <description>Viewer: when set, and the document waits for a signer of this kind whose step is open, the widget walks that signer through their signature and initials places (draw once, tap each place, Finish). The signers and their state come from the "__lines" member of the token context JSON. Several widgets on one page (one per section) share one turn.</description>
+            <enumerationValues>
+                <enumerationValue key="none">Off</enumerationValue>
+                <enumerationValue key="client">The client</enumerationValue>
+            </enumerationValues>
+        </property>
+        <property key="turnStart" type="enumeration" defaultValue="auto" required="true">
+            <caption>Turn starts</caption>
+            <category>Signing</category>
+            <description>By itself: a "Ready to sign?" bar appears as soon as the document waits for that signer and the form has a place of theirs (client signing mode, portal). On a trigger: the turn starts when the user clicks an element on the page with the class "pdf-turn-start" (a staff button such as "Sign here with the client"); the click is only taken over when the signer has initials on the form.</description>
+            <enumerationValues>
+                <enumerationValue key="auto">By itself</enumerationValue>
+                <enumerationValue key="trigger">On a trigger (class pdf-turn-start)</enumerationValue>
+            </enumerationValues>
+        </property>
+        <property key="onTurnFinish" type="action" required="false">
+            <caption>On turn finish</caption>
+            <category>Signing</category>
+            <description>Executed when the signer taps Finish. The microflow gets what the signer did as text parameters and does the signing.</description>
+            <actionVariables>
+                <actionVariable key="signature" type="String" caption="Signature image (PNG data URL)" />
+                <actionVariable key="initials" type="String" caption="Initials image (PNG data URL, may be empty)" />
+                <actionVariable key="places" type="String" caption="Places done (JSON: place id to time)" />
+                <actionVariable key="answers" type="String" caption="Fields the signer filled in (JSON, always {} on a question form)" />
+            </actionVariables>
         </property>
 
         <systemProperty key="Editability" />

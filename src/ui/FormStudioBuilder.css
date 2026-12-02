@@ -4733,19 +4733,23 @@ details.rjsf-builder__group[open] .rjsf-builder__group-chev { transform: rotate(
 }
 
 .fsdoc--beside .fsdoc-row--long,
-.fsdoc--above .fsdoc-row {
+.fsdoc--above .fsdoc-row,
+.fsdoc--below .fsdoc-row--under {
   display: block;
   padding: var(--fsdoc-gap) 0;
   border-bottom: 1px solid var(--fsdoc-rule);
 }
 
 .fsdoc--beside .fsdoc-row--long .fsdoc-label,
-.fsdoc--above .fsdoc-row .fsdoc-label {
+.fsdoc--above .fsdoc-row .fsdoc-label,
+.fsdoc--below .fsdoc-row--under .fsdoc-label {
   display: block;
 }
 
 .fsdoc--beside .fsdoc-colon,
-.fsdoc--above .fsdoc-colon {
+.fsdoc--above .fsdoc-colon,
+.fsdoc--below .fsdoc-colon,
+.fsdoc .fsdoc-row.fsdoc-row--below .fsdoc-colon {
   display: none;
 }
 
@@ -4763,7 +4767,8 @@ details.rjsf-builder__group[open] .rjsf-builder__group-chev { transform: rotate(
 }
 
 .fsdoc--beside .fsdoc-matrix .fsdoc-row,
-.fsdoc--above .fsdoc-matrix .fsdoc-row {
+.fsdoc--above .fsdoc-matrix .fsdoc-row,
+.fsdoc--below .fsdoc-matrix .fsdoc-row {
   display: grid;
   grid-template-columns: minmax(0, 1fr) minmax(14%, max-content);
   column-gap: 14px;
@@ -4771,7 +4776,8 @@ details.rjsf-builder__group[open] .rjsf-builder__group-chev { transform: rotate(
 }
 
 .fsdoc--beside .fsdoc-matrix .fsdoc-label,
-.fsdoc--above .fsdoc-matrix .fsdoc-label {
+.fsdoc--above .fsdoc-matrix .fsdoc-label,
+.fsdoc--below .fsdoc-matrix .fsdoc-label {
   display: inline;
   font-weight: 400;
 }
@@ -4882,7 +4888,8 @@ details.rjsf-builder__group[open] .rjsf-builder__group-chev { transform: rotate(
 
 /* v0.8.1: field overrides of the form's answer placement, in every layout. */
 .fsdoc--above .fsdoc-row.fsdoc-row--beside,
-.fsdoc--inline .fsdoc-row.fsdoc-row--beside {
+.fsdoc--inline .fsdoc-row.fsdoc-row--beside,
+.fsdoc--below .fsdoc-row.fsdoc-row--beside {
   display: grid;
   grid-template-columns: var(--fsdoc-label-col) minmax(0, 1fr);
   column-gap: 14px;
@@ -4902,6 +4909,43 @@ details.rjsf-builder__group[open] .rjsf-builder__group-chev { transform: rotate(
 
 .fsdoc--inline .fsdoc-row--under .fsdoc-label {
   display: block;
+}
+
+/* v0.13.0 "Label under the answer line" (OLA-2070): the answer sits on a
+   ruled line with the question printed small under it, like a paper form
+   ("____ / Resident's Name (Printed)"). Same markup as every other row
+   (label first, so it still reads with no styles); column-reverse swaps the
+   order visually. An unanswered row keeps an empty line to write on.
+   renderOutputRow puts fsdoc-row--below on every row that prints this way
+   (the form's "below" layout or the field override); the "below" layout's
+   beside / under overrides and matrix rows share the rules above. */
+.fsdoc .fsdoc-row.fsdoc-row--below {
+  display: flex;
+  flex-direction: column-reverse;
+  justify-content: flex-end;
+  margin: 0;
+  padding: calc(var(--fsdoc-gap) + 10px) 0 var(--fsdoc-gap);
+  border-bottom: 0;
+  break-inside: avoid;
+}
+
+.fsdoc .fsdoc-row.fsdoc-row--below .fsdoc-value {
+  display: block;
+  min-height: 1.45em;
+  padding: 0 2px 1px;
+  border-bottom: 1px solid #475467;
+}
+
+.fsdoc .fsdoc-row.fsdoc-row--below .fsdoc-label {
+  display: block;
+  padding: 2px 2px 0;
+  font-size: 0.85em;
+  font-weight: 400;
+  color: #475467;
+}
+
+.fsdoc .fsdoc-row.fsdoc-row--below .fsdoc-empty {
+  color: transparent;
 }
 
 /* Designer only: "not printed, because ..." notes in the Document preview
@@ -5059,15 +5103,18 @@ details.rjsf-builder__group[open] .rjsf-builder__group-chev { transform: rotate(
   margin-top: 2px;
 }
 
-/* ---- "Staff only" questions (designer canvas + staff fill form) ---------- */
+/* ---- "Staff only" questions (designer canvas + staff fill form) ----------
+   The pill is shared with the staff fill form's tags (real elements):
+   .rjsf-builder__staff-tag and Fill from Prior's .rjsf-builder__prior-tag. */
 .rjsf-builder__field--staff-only > label::after,
 .rjsf-builder__field--staff-only > .control-label::after,
 .rjsf-builder__field--staff-only.rjsf-field-boolean::before,
 .rjsf-builder__field--staff-only.rjsf-builder__field--content-block::before,
 .rjsf-builder__field--staff-only.rjsf-builder__field-label-hidden::before,
 .rjsf-builder__field--staff-only.rjsf-builder__field--matrix::before,
-.rjsf-builder__field--staff-only.rjsf-field-array:not(.rjsf-builder__field--choice-multi)::before {
-  content: "Staff only";
+.rjsf-builder__field--staff-only.rjsf-field-array:not(.rjsf-builder__field--choice-multi)::before,
+.rjsf-builder__staff-tag,
+.rjsf-builder__prior-tag {
   display: inline-block;
   margin-left: 8px;
   padding: 1px 8px;
@@ -5083,24 +5130,39 @@ details.rjsf-builder__group[open] .rjsf-builder__group-chev { transform: rotate(
   vertical-align: middle;
 }
 
+.rjsf-builder__field--staff-only > label::after,
+.rjsf-builder__field--staff-only > .control-label::after,
 .rjsf-builder__field--staff-only.rjsf-field-boolean::before,
 .rjsf-builder__field--staff-only.rjsf-builder__field--content-block::before,
 .rjsf-builder__field--staff-only.rjsf-builder__field-label-hidden::before,
 .rjsf-builder__field--staff-only.rjsf-builder__field--matrix::before,
 .rjsf-builder__field--staff-only.rjsf-field-array:not(.rjsf-builder__field--choice-multi)::before {
+  content: "Staff only";
+}
+
+/* fields without a direct label: the tag on its own line above the field */
+.rjsf-builder__field--staff-only.rjsf-field-boolean::before,
+.rjsf-builder__field--staff-only.rjsf-builder__field--content-block::before,
+.rjsf-builder__field--staff-only.rjsf-builder__field-label-hidden::before,
+.rjsf-builder__field--staff-only.rjsf-builder__field--matrix::before,
+.rjsf-builder__field--staff-only.rjsf-field-array:not(.rjsf-builder__field--choice-multi)::before,
+.rjsf-builder__prior-tag--own-line {
   display: block;
   width: fit-content;
   margin: 0 0 4px;
   grid-column: 1 / -1;
 }
 
-/* a field that shows its label AND matches a block rule above gets one marker */
+/* a field that shows its label AND matches a block rule above gets one
+   marker; a label that renders its own "Staff only" tag (before a Fill from
+   Prior tag) drops the ::after one */
 .rjsf-builder__field--staff-only.rjsf-builder__field-label-hidden > label::after,
 .rjsf-builder__field--staff-only.rjsf-builder__field-label-hidden > .control-label::after,
 .rjsf-builder__field--staff-only.rjsf-builder__field--matrix > label::after,
 .rjsf-builder__field--staff-only.rjsf-builder__field--matrix > .control-label::after,
 .rjsf-builder__field--staff-only.rjsf-builder__field--content-block > label::after,
-.rjsf-builder__field--staff-only.rjsf-field-array:not(.rjsf-builder__field--choice-multi) > label::after {
+.rjsf-builder__field--staff-only.rjsf-field-array:not(.rjsf-builder__field--choice-multi) > label::after,
+.rjsf-builder__field--staff-only > label.rjsf-builder__label--staff-tag::after {
   content: none;
 }
 
@@ -5131,6 +5193,181 @@ details.rjsf-builder__group[open] .rjsf-builder__group-chev { transform: rotate(
 .rjsf-builder__field--locked .required,
 .rjsf-builder__field--locked .rjsf-builder__snippets-trigger {
   display: none;
+}
+
+/* ---- Fill from Prior (0.14.0, staff fill form only) ----------------------
+   Set by FsFieldTemplate on the staff fill form's field wrappers:
+   data-fs-prior="carried|updated|new", a tag after the question label (or on
+   its own line, .rjsf-builder__prior-tag--own-line; pill shared with "Staff
+   only" above) and, when updated, a "Previously: ..." line under the field.
+   The document preview and the PDF print the same words with their own
+   classes (.fsdoc-prior*, 0.17.1, below). */
+.rjsf-builder [data-fs-prior="carried"] {
+  --fs-prior-bar: #a3abb7;
+  --fs-prior-tag-bg: #eef0f3;
+  --fs-prior-tag-border: var(--rb-border);
+  --fs-prior-tag-text: var(--rb-muted);
+}
+
+.rjsf-builder [data-fs-prior="updated"] {
+  --fs-prior-bar: #2f6feb;
+  --fs-prior-tag-bg: #e8f0fe;
+  --fs-prior-tag-border: #b6cdf8;
+  --fs-prior-tag-text: #1f4fb8;
+}
+
+.rjsf-builder [data-fs-prior="new"] {
+  --fs-prior-tag-bg: #e7f6ee;
+  --fs-prior-tag-border: #a7d9bd;
+  --fs-prior-tag-text: #1f6b43;
+}
+
+/* A 3px bar just left of the field: an outer shadow, so nothing moves. "New"
+   has no bar. */
+.rjsf-builder [data-fs-prior="carried"],
+.rjsf-builder [data-fs-prior="updated"] {
+  box-shadow: -8px 0 0 -5px var(--fs-prior-bar);
+}
+
+.rjsf-builder .rjsf-builder__prior-tag {
+  border-color: var(--fs-prior-tag-border);
+  background: var(--fs-prior-tag-bg);
+  color: var(--fs-prior-tag-text);
+}
+
+/* Updated: the earlier answer, bold, under the field (red with the
+   missing-answer message when a carried answer was cleared). */
+.rjsf-builder .rjsf-builder__prior-previous {
+  grid-column: 1 / -1;
+  margin-top: 6px;
+  color: var(--fs-prior-tag-text);
+  font-size: 13px;
+  font-weight: 700;
+  line-height: 1.35;
+  overflow-wrap: anywhere;
+}
+
+.rjsf-builder .rjsf-builder__field--missing > .rjsf-builder__prior-previous {
+  color: #b42318;
+}
+
+/* ---- Fill from Prior in the document output (0.17.1, OLA-2096) -----------
+   Staff Preview mode and the PDF: the same words as the fill form ("From
+   prior", "Updated" + "Previously: ...", "New") as a bordered word tag inside
+   the answer cell, so they read on a black-and-white print too, and a legend
+   line on top of the section. withPriorMark / priorLegendHtml write them. */
+.fsdoc .fsdoc-prior-tag {
+  display: inline-block;
+  margin-left: 6px;
+  padding: 0 5px;
+  border: 1px solid #c3c9d4;
+  border-radius: 4px;
+  background: #eef0f3;
+  color: #475467;
+  font-size: 0.74em;
+  font-style: normal;
+  font-weight: 600;
+  line-height: 1.45;
+  letter-spacing: 0.02em;
+  vertical-align: 1px;
+  white-space: nowrap;
+}
+
+.fsdoc .fsdoc-prior-tag--updated {
+  border-color: #b6cdf8;
+  background: #e8f0fe;
+  color: #1f4fb8;
+}
+
+.fsdoc .fsdoc-prior-tag--new {
+  border-color: #a7d9bd;
+  background: #e7f6ee;
+  color: #1f6b43;
+}
+
+/* Updated: the earlier answer on its own line under the answer, bold. */
+.fsdoc .fsdoc-prior-previous {
+  display: block;
+  margin-top: 1px;
+  color: #1f4fb8;
+  font-size: 0.88em;
+  font-weight: 700;
+  overflow-wrap: anywhere;
+}
+
+/* "Label under the line" prints an unanswered value in transparent ink (an
+   empty line to write on); the tag and the earlier answer still show. */
+.fsdoc .fsdoc-row.fsdoc-row--below .fsdoc-empty .fsdoc-prior-tag {
+  color: #475467;
+}
+
+.fsdoc .fsdoc-row.fsdoc-row--below .fsdoc-empty .fsdoc-prior-previous {
+  color: #1f4fb8;
+}
+
+/* A matrix, a narrative or a custom template: the tag on a line under it. */
+.fsdoc .fsdoc-prior-note {
+  margin: 2px 0 calc(var(--fsdoc-gap) + 2px);
+}
+
+.fsdoc .fsdoc-prior-note .fsdoc-prior-tag {
+  margin-left: 0;
+}
+
+.fsdoc .fsdoc-prior-legend {
+  margin: 0 0 12px;
+  padding: 6px 10px;
+  border: 1px solid #d8dee9;
+  border-left: 3px solid #a3abb7;
+  border-radius: 6px;
+  color: #344054;
+  font-size: 0.86em;
+  line-height: 1.5;
+  break-inside: avoid;
+}
+
+.fsdoc .fsdoc-prior-legend .fsdoc-prior-tag {
+  margin-left: 0;
+}
+
+.fsdoc .fsdoc-prior-legend-title {
+  margin-right: 4px;
+  font-weight: 700;
+}
+
+/* The banner above the fill form: where the answers came from, the counts and
+   the view filter. */
+.rjsf-builder .rjsf-builder__prior-banner {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
+  margin: 0 0 12px;
+  padding: 8px 12px;
+  border: 1px solid var(--rb-border);
+  border-left: 3px solid #a3abb7;
+  border-radius: 10px;
+  background: var(--rb-surface);
+  color: var(--rb-text);
+  font-size: 13px;
+  line-height: 1.4;
+}
+
+.rjsf-builder .rjsf-builder__prior-banner-text {
+  flex: 1 1 260px;
+  min-width: 0;
+}
+
+.rjsf-builder .rjsf-builder__prior-banner .rjsf-builder__seg-btn {
+  padding: 4px 10px;
+  font-size: 12.5px;
+}
+
+/* The filter hides what it does not keep (kept mounted, like the wizard). */
+.rjsf-builder .rjsf-builder__col--prior-filtered,
+.rjsf-builder .rjsf-builder__section--prior-filtered {
+  display: none !important;
 }
 
 /* ============================================================
@@ -5459,3 +5696,610 @@ details.rjsf-builder__group[open] .rjsf-builder__group-chev { transform: rotate(
   padding: 1px 7px;
   pointer-events: none;
 }
+
+/* ============ Signing places and the guided turn (0.15.0) ============
+   A place is the same HTML in the fill form, the document preview and the
+   PDF (signing.tsx renderPlaceHtml). Signer colour only marks what is still
+   to be signed, and the designer; a signed place prints plain. The turn UI is
+   portalled into body, so its rules are not scoped to .rjsf-builder. */
+.fs-signer--client { --fs-signer: #0b7a6e; --fs-signer-bg: #ddf3ef; }
+.fs-signer--staff { --fs-signer: #5b3fd0; --fs-signer-bg: #ebe6fb; }
+.fs-signer--other { --fs-signer: #9a5200; --fs-signer-bg: #fcebd3; }
+.fs-signer--anyone { --fs-signer: #5b6272; --fs-signer-bg: #e9ebef; }
+
+.fs-place {
+  display: inline-flex;
+  flex-direction: column;
+  width: 100%;
+  max-width: 340px;
+  margin: 6px 0;
+  break-inside: avoid;
+  page-break-inside: avoid;
+  color: #1c2230;
+}
+.fs-place--initials { max-width: 120px; }
+.fs-place__box {
+  position: relative;
+  display: flex;
+  align-items: flex-end;
+  justify-content: flex-start;
+  height: 58px;
+  padding: 2px 4px;
+  border-bottom: 1px solid #1c2230;
+}
+.fs-place--initials .fs-place__box {
+  height: 44px;
+  justify-content: center;
+  border: 1px solid #1c2230;
+  border-radius: 3px;
+}
+.fs-place__img {
+  display: block;
+  max-height: 100%;
+  max-width: 100%;
+  object-fit: contain;
+}
+.fs-place__typed {
+  font-family: "Brush Script MT", "Segoe Script", "Snell Roundhand", cursive, serif;
+  font-style: italic;
+  font-size: 24px;
+  line-height: 1.1;
+}
+.fs-place__hint {
+  align-self: center;
+  font-size: 12px;
+  color: var(--fs-signer, #5b6272);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.fs-place:not(.is-done) .fs-place__box {
+  background: var(--fs-signer-bg, #f3f4f6);
+  border-color: var(--fs-signer, #5b6272);
+}
+.fs-place--signature:not(.is-done) .fs-place__box {
+  border-left: 3px solid var(--fs-signer, #5b6272);
+}
+.fs-place__line {
+  min-height: 24px;
+  padding: 2px 4px;
+  border-bottom: 1px solid #1c2230;
+  font-size: 14px;
+}
+.fs-place--text:not(.is-done) .fs-place__line { border-bottom-color: var(--fs-signer, #5b6272); }
+.fs-place__label {
+  margin-top: 3px;
+  font-size: 11px;
+  line-height: 1.3;
+  color: #4a5262;
+}
+.fs-place__optional { color: #7a8190; }
+.fs-place__meta {
+  margin-top: 1px;
+  font-size: 10px;
+  line-height: 1.3;
+  color: #5b6272;
+}
+.fs-place.is-waiting { opacity: 0.55; }
+.fs-place.is-skipped .fs-place__box,
+.fs-place.is-skipped .fs-place__line {
+  background: transparent;
+  border-color: #b8bdc7;
+  border-left-width: 1px;
+}
+.fs-place.is-skipped .fs-place__hint { visibility: hidden; }
+
+/* the turn marks the signer's places */
+.fs-place__turn:empty { display: none; }
+.fs-place__turn[data-turn] {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  background: var(--fs-signer-bg, #ddf3ef);
+  border-radius: 3px;
+}
+.fs-place__turn[data-turn] span {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--fs-signer, #0b7a6e);
+}
+.fs-place__turn[data-turn="current"] {
+  outline: 2px solid var(--fs-signer, #0b7a6e);
+  outline-offset: 2px;
+  animation: fs-turn-pulse 1.4s ease-in-out infinite;
+}
+.fs-place__turn[data-turn="done"] { background: #fff; }
+.fs-place__turn[data-turn] img { max-height: 100%; max-width: 100%; object-fit: contain; }
+@keyframes fs-turn-pulse {
+  50% { outline-color: transparent; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .fs-place__turn[data-turn="current"] { animation: none; }
+}
+
+/* Simple signing style: the place is an ordinary answer box */
+.fs-place-paper { display: flex; flex-direction: column; gap: 3px; }
+
+/* designer: Signing group of the toolbox and the place properties */
+.rjsf-builder .fs-sign-palette__for { margin: 2px 0 6px; }
+.rjsf-builder .fs-sign-palette__item {
+  border-left: 3px solid var(--fs-signer, #5b6272);
+}
+.rjsf-builder .fs-sign-palette__item:disabled { opacity: 0.5; cursor: not-allowed; }
+.rjsf-builder .fs-sign-props { display: flex; flex-direction: column; gap: 10px; }
+.rjsf-builder .rjsf-builder__col .fs-place { max-width: 100%; }
+
+/* the guided turn (portalled into body) */
+.fs-turn {
+  font-family: inherit;
+  font-size: 14px;
+  color: #1c2230;
+  box-sizing: border-box;
+}
+.fs-turn *, .fs-turn *::before, .fs-turn *::after { box-sizing: border-box; }
+.fs-turn__bar {
+  position: fixed;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  z-index: 1050;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px 16px;
+  padding: 12px 16px calc(12px + env(safe-area-inset-bottom)) 16px;
+  background: #fff;
+  border-top: 1px solid #c0c3cc;
+  box-shadow: 0 -4px 16px rgba(20, 28, 45, 0.12);
+}
+.fs-turn__bar-info { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; min-width: 0; flex: 1 1 260px; }
+.fs-turn__bar-btns { display: flex; gap: 8px; flex: 0 0 auto; }
+.fs-turn__hint { color: #4a5262; }
+.fs-turn__hint.is-warning { color: #b42318; font-weight: 600; }
+.fs-turn__meter {
+  display: inline-block;
+  width: 120px;
+  height: 6px;
+  border-radius: 3px;
+  background: #e9ebef;
+  overflow: hidden;
+}
+.fs-turn__meter i { display: block; height: 100%; background: #4076f4; transition: width 0.2s; }
+.fs-turn__btn {
+  min-height: 44px;
+  padding: 8px 18px;
+  border: 1px solid #c0c3cc;
+  border-radius: 8px;
+  background: #fff;
+  color: #1c2230;
+  font: inherit;
+  font-weight: 600;
+  cursor: pointer;
+}
+.fs-turn__btn:disabled { opacity: 0.5; cursor: not-allowed; }
+.fs-turn__btn--primary { background: #4076f4; border-color: #4076f4; color: #fff; }
+.fs-turn__btn:focus-visible, .fs-turn__link:focus-visible { outline: 2px solid #4076f4; outline-offset: 2px; }
+.fs-turn__link {
+  border: 0;
+  background: none;
+  padding: 2px 4px;
+  color: #2f5fd0;
+  font: inherit;
+  font-size: 13px;
+  cursor: pointer;
+  text-decoration: underline;
+}
+.fs-turn__backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 1060;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 16px;
+  background: rgba(20, 28, 45, 0.45);
+}
+.fs-turn__draw {
+  width: 100%;
+  max-width: 680px;
+  max-height: 100%;
+  overflow: auto;
+  padding: 20px;
+  border-radius: 12px;
+  background: #fff;
+  box-shadow: 0 12px 40px rgba(20, 28, 45, 0.3);
+}
+.fs-turn__title { font-size: 18px; font-weight: 700; margin-bottom: 6px; }
+.fs-turn__text { color: #4a5262; }
+.fs-turn__pads { display: flex; flex-wrap: wrap; gap: 16px; margin: 14px 0; }
+.fs-turn__pad { max-width: 100%; }
+.fs-turn__pad-head { display: flex; justify-content: space-between; align-items: center; margin-bottom: 4px; }
+.fs-turn__lab { font-weight: 600; }
+.fs-turn__typed {
+  width: 100%;
+  margin-bottom: 6px;
+  padding: 8px 10px;
+  border: 1px solid #c0c3cc;
+  border-radius: 6px;
+  font: inherit;
+}
+.fs-turn__canvas {
+  position: relative;
+  border: 1px solid #c0c3cc;
+  border-radius: 6px;
+  background: #fff;
+  touch-action: none;
+}
+.fs-turn__canvas canvas { display: block; width: 100%; height: 100%; touch-action: none; }
+.fs-turn__canvas-hint {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: #8a909c;
+  pointer-events: none;
+}
+.fs-turn__alert { margin: 6px 0; color: #b42318; font-weight: 600; }
+/* Topaz pad notice in the drawing step (0.16.1, as .pdf-template-designer__turn-padnote) */
+.fs-turn__padnote { margin: 8px 0 0; padding: 8px 12px; border-radius: 6px; font-size: 13px; line-height: 1.45; color: #1f2430; background: #eef3ff; border: 1px solid #c9d6f7; }
+.fs-turn__foot { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 8px; }
+.fs-turn__foot .fs-turn__text { margin-right: auto; }
+/* keep the last lines of the page above the bar */
+body.fs-turn-on { padding-bottom: 88px; }
+@media print {
+  .fs-turn, .fs-place__turn { display: none !important; }
+  .fs-place:not(.is-done) .fs-place__box,
+  .fs-place--text:not(.is-done) .fs-place__line { background: none; border-color: #1c2230; border-left-width: 1px; }
+}
+
+/* ============ 0.16.0: an empty place says why ============
+   Once nobody can sign a place any more, it shows "Not signed", "Waived" or
+   "Not initialed" in small grey italics instead of an empty box or a prompt.
+   The same words print on the PDF. */
+.fs-place__reason {
+  align-self: center;
+  font-size: 12px;
+  font-style: italic;
+  color: #6b7280;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.fs-place--initials .fs-place__reason { font-size: 10.5px; }
+.fs-place--text .fs-place__reason { display: inline-block; padding-top: 2px; }
+
+/* ============ 0.16.0: "Filled in by" a signer during their turn ============ */
+.rjsf-builder__owner-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  width: fit-content;
+  max-width: 100%;
+  margin: 0 0 4px;
+  padding: 1px 8px;
+  border-radius: 999px;
+  background: var(--fs-signer-bg, #e9ebef);
+  color: var(--fs-signer, #5b6272);
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 16px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.rjsf-builder__owner-chip::before {
+  content: "";
+  flex: none;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--fs-signer, #5b6272);
+}
+.rjsf-builder__col.rjsf-builder__col--owned {
+  box-shadow: inset 3px 0 0 var(--fs-signer, #5b6272);
+  padding-left: 10px;
+}
+/* the question the signing turn is asking for */
+[data-fs-turn-current] {
+  outline: 2px solid var(--fs-signer, #0b7a6e);
+  outline-offset: 3px;
+  border-radius: 4px;
+  animation: fs-turn-pulse 1.4s ease-in-out infinite;
+}
+@media (prefers-reduced-motion: reduce) {
+  [data-fs-turn-current] { animation: none; }
+}
+/* the turn bar asks for the question itself */
+.fs-turn__bar-fill {
+  display: flex;
+  align-items: center;
+  flex: 1 1 260px;
+  min-width: 0;
+}
+.fs-turn__input {
+  width: 100%;
+  min-height: 44px;
+  padding: 8px 10px;
+  border: 1px solid #c0c3cc;
+  border-radius: 8px;
+  background: #fff;
+  color: #1c2230;
+  font: inherit;
+}
+textarea.fs-turn__input { min-height: 60px; resize: vertical; }
+.fs-turn__input:focus-visible { outline: 2px solid #4076f4; outline-offset: 1px; }
+.fs-turn__fill--choices { display: flex; flex-wrap: wrap; gap: 4px 16px; }
+.fs-turn__choice,
+.fs-turn__fill--check {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 44px;
+  cursor: pointer;
+}
+.fs-turn__choice input,
+.fs-turn__fill--check input { width: 20px; height: 20px; margin: 0; }
+
+/* ============ 0.16.0: the toolbox (the PDF form designer's look) ============
+   Search > Placing for > Fills in > Signs > Form content > Client data > the
+   tools only Form Studio has. Every tool is a code chip and a name. */
+.rjsf-builder .fs-toolbox { gap: 8px; }
+.rjsf-builder .fs-toolbox__search { width: 100%; }
+.rjsf-builder .fs-toolbox__groups,
+.rjsf-builder .fs-tb-group,
+.rjsf-builder .fs-tb-placing {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.rjsf-builder .fs-tb-head {
+  margin: 10px 0 2px;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: #6b7280;
+}
+.rjsf-builder .fs-toolbox__groups > :first-child > .fs-tb-head:first-child { margin-top: 2px; }
+.rjsf-builder .fs-tb-head--token {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: #1e8a5f;
+}
+.rjsf-builder .fs-tb-badge {
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: #e6f4ed;
+  color: #1e8a5f;
+  font-size: 10px;
+  letter-spacing: 0;
+  text-transform: none;
+}
+.rjsf-builder .fs-tb-sub {
+  margin: 6px 0 0;
+  font-size: 11px;
+  font-weight: 600;
+  color: #6b7280;
+}
+/* Placing for: the colour of the signer the next place belongs to */
+.rjsf-builder .fs-tb-for {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 0 0 0 10px;
+  border: 1px solid var(--fs-signer, #5b6272);
+  border-radius: 8px;
+  background: var(--fs-signer-bg, #e9ebef);
+}
+.rjsf-builder .fs-tb-dot {
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--fs-signer, #5b6272);
+}
+.rjsf-builder .fs-tb-for__select {
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 34px;
+  border: 0;
+  background-color: transparent;
+  color: var(--fs-signer, #5b6272);
+  font: inherit;
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.rjsf-builder .fs-tb-for__select:focus-visible { outline: 2px solid #4076f4; outline-offset: 1px; }
+.rjsf-builder .fs-tb-count {
+  margin: 2px 2px 0;
+  font-size: 11.5px;
+  line-height: 1.35;
+  color: #6b7280;
+}
+/* a tool: code chip + name */
+.rjsf-builder .rjsf-builder__palette .fs-tool {
+  position: relative;
+  display: inline-flex;
+  justify-content: flex-start;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-height: 34px;
+  padding: 0 8px;
+  border: 1px solid #c3c9d1;
+  border-radius: 8px;
+  background: #eceff3;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.6);
+  color: #2b3139;
+  font-size: 12px;
+  font-weight: 600;
+  text-align: left;
+}
+.rjsf-builder .rjsf-builder__palette .fs-tool:hover { border-color: #4076f4; color: #2b3139; }
+.rjsf-builder .rjsf-builder__palette .fs-tool:focus-visible { outline: 2px solid #4076f4; outline-offset: 1px; }
+.rjsf-builder .rjsf-builder__palette .fs-tool:disabled { opacity: 0.5; cursor: not-allowed; }
+.rjsf-builder .fs-tool__chip {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: 28px;
+  min-width: 28px;
+  height: 20px;
+  border: 1px solid #c3c9d1;
+  border-radius: 4px;
+  background: #fff;
+  color: #2b3139;
+  font-size: 9px;
+  font-weight: 600;
+  letter-spacing: 0.03em;
+}
+.rjsf-builder .fs-tool__text {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.rjsf-builder .fs-tool__sub {
+  overflow: hidden;
+  color: #6b7280;
+  font-size: 10px;
+  font-weight: 400;
+  text-overflow: ellipsis;
+}
+/* signer-coloured: the Signs tools, and a question placed for a signer */
+.rjsf-builder .rjsf-builder__palette .fs-sign-palette__item,
+.rjsf-builder .rjsf-builder__palette .fs-tool--owned {
+  border-left: 3px solid var(--fs-signer, #5b6272);
+}
+.rjsf-builder .rjsf-builder__palette .fs-sign-palette__item .fs-tool__chip,
+.rjsf-builder .rjsf-builder__palette .fs-tool--owned .fs-tool__chip {
+  border-color: var(--fs-signer, #5b6272);
+  color: var(--fs-signer, #5b6272);
+}
+/* client data */
+.rjsf-builder .rjsf-builder__palette .fs-tool--token,
+.rjsf-builder .rjsf-builder__palette .fs-tool--client-field {
+  border-color: #bfe3cf;
+  background: #f3faf6;
+  box-shadow: none;
+  color: #14532d;
+}
+.rjsf-builder .rjsf-builder__palette .fs-tool--token .fs-tool__chip,
+.rjsf-builder .rjsf-builder__palette .fs-tool--client-field .fs-tool__chip {
+  border-color: #bfe3cf;
+  color: #1e8a5f;
+}
+.rjsf-builder .rjsf-builder__palette .fs-tool--more {
+  border-style: dashed;
+  border-color: #bfe3cf;
+  background: #fff;
+  box-shadow: none;
+}
+.rjsf-builder .fs-tool--more .fs-tool__text { color: #1e8a5f; font-weight: 500; }
+.rjsf-builder .fs-tb-more { display: flex; flex-direction: column; gap: 4px; }
+.rjsf-builder .fs-tb-picker {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px;
+  border: 1px solid #bfe3cf;
+  border-radius: 8px;
+  background: #fff;
+  box-shadow: 0 6px 18px rgba(20, 28, 45, 0.12);
+}
+.rjsf-builder .fs-tb-picker__list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  max-height: 240px;
+  overflow-y: auto;
+}
+.rjsf-builder .fs-tb-picker__item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 4px 6px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: #14532d;
+  font-size: 12px;
+  text-align: left;
+  cursor: pointer;
+}
+.rjsf-builder .fs-tb-picker__item:hover,
+.rjsf-builder .fs-tb-picker__item:focus-visible { background: #f3faf6; }
+.rjsf-builder .fs-tb-picker__item .fs-tool__chip { border-color: #bfe3cf; color: #1e8a5f; }
+
+/* ---- 0.17.0 text blocks: alignment, editing on the form, Edit text window, panel summary ---- */
+.rjsf-builder__rich-tool { white-space: nowrap; }
+.rjsf-builder__rich-group { display: inline-flex; align-items: center; gap: 2px; padding: 0 4px; margin: 0 2px; border-left: 1px solid var(--rb-border); border-right: 1px solid var(--rb-border); }
+.rjsf-builder__rich-tool--icon { display: inline-flex; align-items: center; justify-content: center; padding: 3px 6px; }
+.rjsf-builder__rich-tool--icon svg { display: block; }
+.rjsf-builder__rich-tool.is-active,
+.rjsf-builder__rich-tool[aria-pressed="true"] { background: var(--rb-accent-tint, #e7eefc); color: var(--rb-accent-strong); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--rb-accent) 35%, transparent); }
+.rjsf-builder__rich-toolbar-end { display: inline-flex; align-items: center; gap: 4px; margin-left: auto; }
+.rjsf-builder__rich-done { border: 0; border-radius: 6px; padding: 4px 14px; background: var(--rb-accent); color: #fff; font-size: 13px; font-weight: 600; line-height: 1.3; cursor: pointer; }
+.rjsf-builder__rich-done:hover { background: var(--rb-accent-strong); }
+
+/* editing on the form: the toolbar stays at the top of the scrolling preview */
+.rjsf-builder__content-block-editing { display: grid; }
+.rjsf-builder__rich-editor--inline { overflow: visible; border: 2px solid var(--rb-accent); border-radius: 8px; background: #fff; }
+.rjsf-builder__rich-editor--inline > .rjsf-builder__rich-toolbar { position: sticky; top: 0; z-index: 30; align-items: center; border-radius: 6px 6px 0 0; box-shadow: 0 6px 12px -8px rgba(16, 24, 40, 0.25); }
+.rjsf-builder__rich-editor--inline > .rjsf-builder__rich-surface { padding: 10px 12px; overflow: visible; max-height: none; }
+.rjsf-builder__rich-inline-hint { font-size: 12px; color: var(--rb-muted); padding: 4px 2px 0; }
+.rjsf-builder__col--selected .rjsf-builder__content-block--editable { cursor: text; }
+.rjsf-builder__col-action.rjsf-builder__col-action--text { width: auto; padding: 0 8px; font-size: 12px; font-weight: 600; }
+
+/* the Edit text window: the text on a page at print width */
+.rjsf-builder__modal.rjsf-builder__modal--text { width: min(1400px, calc(100vw - 40px)); height: calc(100vh - 40px); max-height: none; background: #fff; }
+.rjsf-builder__modal-actions { display: flex; align-items: center; gap: 8px; }
+.rjsf-builder__rich-editor--window { flex: 1; min-height: 0; border: 0; border-radius: 0; }
+.rjsf-builder__rich-editor--window > .rjsf-builder__rich-toolbar { padding: 6px 16px; align-items: center; }
+.rjsf-builder__rich-page-scroll { flex: 1; min-height: 0; overflow: auto; background: #eef0f4; padding: 28px 24px 40px; }
+.rjsf-builder__rich-editor--window .rjsf-builder__rich-surface { width: 816px; max-width: 100%; min-height: 100%; margin: 0 auto; padding: 56px 72px; overflow: visible; max-height: none; background: #fff; border-radius: 4px; box-shadow: 0 1px 3px rgba(16, 24, 40, 0.12); font-size: 14px; }
+.rjsf-builder__modal-foot { padding: 8px 20px; border-top: 1px solid var(--rb-border); background: #fff; font-size: 12px; color: var(--rb-muted); }
+@media (max-width: 720px) {
+  .rjsf-builder__rich-editor--window .rjsf-builder__rich-surface { padding: 24px 20px; }
+}
+
+/* Properties panel: what the text block holds, and where to edit it */
+.rjsf-builder__text-summary { display: grid; gap: 8px; padding: 10px 12px; border: 1px solid var(--rb-border); border-radius: 9px; background: #fff; }
+.rjsf-builder__text-summary.is-editing { border-color: color-mix(in srgb, var(--rb-accent) 45%, var(--rb-border)); background: var(--rb-accent-tint, #f5f8ff); }
+.rjsf-builder__text-summary-excerpt { font-size: 13px; line-height: 1.5; color: var(--rb-text); display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
+.rjsf-builder__text-summary-empty { font-size: 13px; font-style: italic; color: var(--rb-muted); }
+.rjsf-builder__text-summary-state { font-size: 13px; line-height: 1.5; color: var(--rb-text); }
+.rjsf-builder__text-summary-meta { font-size: 12px; color: var(--rb-muted); }
+.rjsf-builder__text-summary-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.rjsf-builder__text-summary-expand { display: inline-flex; align-items: center; gap: 6px; }
+
+/* 0.17.0 text color and size menus (the editor no longer clips them) */
+.rjsf-builder__rich-editor { overflow: visible; }
+.rjsf-builder__rich-editor > .rjsf-builder__rich-toolbar:first-child { border-radius: 8px 8px 0 0; }
+.rjsf-builder__rich-menu-host { position: relative; display: inline-flex; }
+.rjsf-builder__rich-tool--menu { display: inline-flex; align-items: center; gap: 3px; padding: 3px 6px; }
+.rjsf-builder__rich-color-a { font-weight: 700; line-height: 1; padding: 0 1px 1px; border-bottom: 3px solid currentColor; }
+.rjsf-builder__rich-size-a { font-weight: 600; line-height: 1; }
+.rjsf-builder__rich-size-a small { font-size: 0.72em; }
+.rjsf-builder__rich-caret { font-size: 9px; color: var(--rb-muted); }
+.rjsf-builder__rich-menu { position: absolute; top: calc(100% + 4px); left: 0; z-index: 60; padding: 8px; background: #fff; border: 1px solid var(--rb-border); border-radius: 8px; box-shadow: 0 10px 24px rgba(16, 24, 40, 0.16); }
+.rjsf-builder__rich-menu--colors { display: grid; grid-template-columns: repeat(7, 22px); gap: 6px; }
+.rjsf-builder__rich-swatch { width: 22px; height: 22px; padding: 0; border-radius: 50%; border: 1px solid rgba(16, 24, 40, 0.18); cursor: pointer; }
+.rjsf-builder__rich-swatch--default { background: #fff; color: var(--rb-text); font-size: 12px; font-weight: 700; line-height: 20px; }
+.rjsf-builder__rich-swatch.is-active { box-shadow: 0 0 0 2px #fff, 0 0 0 4px var(--rb-accent); }
+.rjsf-builder__rich-menu--sizes { display: grid; gap: 2px; min-width: 130px; }
+.rjsf-builder__rich-size { padding: 4px 10px; border: 0; border-radius: 6px; background: transparent; color: var(--rb-text); font-size: 13px; line-height: 1.3; text-align: left; cursor: pointer; }
+.rjsf-builder__rich-size:hover { background: #eef2f8; }
+.rjsf-builder__rich-size.is-active { background: var(--rb-accent-tint, #e7eefc); color: var(--rb-accent-strong); font-weight: 600; }
