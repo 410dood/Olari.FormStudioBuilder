@@ -3378,7 +3378,7 @@ function pruneEmptyOutputHeadings(
         kept.push({
           kind: "note",
           html: outputNoteHtml(
-            `${item.kind === "group" ? "Group title" : "Heading"} "${plainTextFromHtml(
+            `${item.kind === "group" ? "Section title" : "Heading"} "${plainTextFromHtml(
               item.html
             )}"`,
             "nothing under it is printed"
@@ -4614,6 +4614,54 @@ function normalizeKey(raw: string): string {
     .replace(/_+/g, "_")
     .replace(/^_+|_+$/g, "");
   return normalized || "field";
+}
+/** Key box of the Properties panel (0.18.3). Typing is free: the box can be emptied and
+ * an underscore typed at the end. The key is cleaned and made unique when the box is left
+ * or Enter is pressed; an empty box or Escape puts the old key back. Before, every
+ * keystroke was cleaned at once, so clearing the box refilled it and a trailing
+ * underscore was dropped as it was typed. */
+function KeyInput(props: {
+  value: string;
+  onCommit: (typed: string) => void;
+}): ReactElement {
+  const [draft, setDraft] = useState<string>(props.value);
+  const [editing, setEditing] = useState<boolean>(false);
+  useEffect(() => {
+    if (!editing) {
+      setDraft(props.value);
+    }
+  }, [props.value, editing]);
+  const commit = () => {
+    setEditing(false);
+    const typed = draft.trim();
+    setDraft(props.value);
+    if (typed && typed !== props.value) {
+      props.onCommit(typed);
+    }
+  };
+  return (
+    <input
+      className="rjsf-builder__input"
+      value={draft}
+      data-fs-key-input=""
+      title="Letters, numbers and underscores. The key is checked when you leave the box."
+      onFocus={() => setEditing(true)}
+      onChange={(event) => {
+        setEditing(true);
+        setDraft(event.target.value.replace(/[^a-zA-Z0-9_]+/g, "_"));
+      }}
+      onBlur={commit}
+      onKeyDown={(event) => {
+        if (event.key === "Enter") {
+          event.preventDefault();
+          (event.target as HTMLInputElement).blur();
+        } else if (event.key === "Escape") {
+          setDraft(props.value);
+          setEditing(false);
+        }
+      }}
+    />
+  );
 }
 function makeUniqueKey(
   baseKey: string,
@@ -16681,7 +16729,7 @@ function FormStudioBuilderMain(
                   }))
               },
               {
-                title: "Group titles",
+                title: "Section titles",
                 value: outputStyleOptions.outputGroupTitles ? "show" : "hide",
                 choices: [
                   ["show", "Print as headings"],
@@ -21808,14 +21856,11 @@ function FormStudioBuilderMain(
                         <label className="rjsf-builder__field">
                           {" "}
                           <span>Key</span>{" "}
-                          <input
-                            className="rjsf-builder__input"
+                          <KeyInput
+                            key={selectedComponent.id}
                             value={selectedComponent.key}
-                            onChange={(event) => {
-                              const raw = normalizeKey(event.target.value);
-                              if (!raw) {
-                                return;
-                              }
+                            onCommit={(typed) => {
+                              const raw = normalizeKey(typed);
                               if (
                                 clean(selectedComponent.sharedFieldRef) &&
                                 raw !== selectedComponent.key

@@ -1,3 +1,9 @@
+## 0.18.3 (OLA-2116: Key box, "Section titles")
+Heather, 12/3 (OLA-2116 Document Feedback).
+- FIX: the Key box of a field can be emptied and retyped, and an underscore can be typed at the end. The key is cleaned and made unique when the box is left or Enter is pressed (Escape or an empty box puts the old key back). Before, each keystroke was cleaned at once: clearing the box refilled it with "field" and "name_" lost its underscore while typing.
+- CHANGE: Document Output > "Group titles" is now "Section titles" (also in the "nothing under it is printed" note).
+- No widget XML change.
+
 ## 0.18.2 (one builder panel for both designers)
 Bill, 12/3: "the builder panels look different across both ... one more unification pass". With PDF form designer 0.10.5.
 - CHANGE: the designer's toolbox is 240 px wide (was up to 280) and has no "Builder panels" title row; the collapse button sits at the right end of the "Find a tool" line. Search box text and padding match the PDF form designer's.
