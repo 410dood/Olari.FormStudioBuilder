@@ -15089,7 +15089,7 @@ function FormStudioBuilderMain(
     phoneAutoPreviewRef.current = true;
     setBuilderTab("preview");
   }, [isPhoneBuilder, viewModeIsViewer]);
-  // Narrow toolbar: form settings live in a popover behind one button.
+  // Form settings live in a popover behind one button beside the tabs (0.18.1: at every width).
   const [formSettingsOpen, setFormSettingsOpen] = useState<boolean>(false);
   const formSettingsRef = useRef<HTMLDivElement | null>(null);
   useEffect(() => {
@@ -15104,6 +15104,22 @@ function FormStudioBuilderMain(
     document.addEventListener("pointerdown", onPointerDown);
     return () => document.removeEventListener("pointerdown", onPointerDown);
   }, [formSettingsOpen]);
+  // Designer head on one line (0.18.1): when the page offers a host (an element
+  // with class fs-designer-actions inside the same .fs-designer block, e.g. on
+  // the page's title row), Undo / Check / Save and the page's own buttons are
+  // rendered there instead of in a toolbar row of their own.
+  const [headActionsHost, setHeadActionsHost] = useState<HTMLElement | null>(
+    null
+  );
+  useEffect(() => {
+    const host =
+      !viewModeIsViewer && rootNode
+        ? rootNode
+            .closest(".fs-designer")
+            ?.querySelector<HTMLElement>(".fs-designer-actions") ?? null
+        : null;
+    setHeadActionsHost((current) => (current === host ? current : host));
+  });
   const [documentTemplateTarget, setDocumentTemplateTarget] = useState<
     "header" | "footer"
   >("header");
@@ -19921,7 +19937,13 @@ function FormStudioBuilderMain(
     [instanceIdPrefix]
   );
   const layoutColumns = [
-    showLeftPanel ? (leftPanelCollapsed ? "42px" : "minmax(220px, 280px)") : "",
+    showLeftPanel
+      ? leftPanelCollapsed
+        ? "42px"
+        : isViewer
+        ? "minmax(220px, 280px)"
+        : "240px" // designer toolbox: the same width as the PDF form designer's (0.18.2)
+      : "",
     showPreviewPanel ? "minmax(460px, 1fr)" : "",
     showRightPanel
       ? rightPanelCollapsed
@@ -20124,6 +20146,22 @@ function FormStudioBuilderMain(
       />{" "}
     </label>
   ) : null;
+  const formTitleField = (
+    <label className="rjsf-builder__toolbar-field">
+      {" "}
+      <span>Form title</span>{" "}
+      <input
+        className="rjsf-builder__input"
+        value={definition.title || ""}
+        onChange={(event) =>
+          updateDefinition((current) => ({
+            ...current,
+            title: event.target.value
+          }))
+        }
+      />{" "}
+    </label>
+  );
   // ---- Design | Preview (canvas head) and the preview itself (0.12.0) --------
   // One preview for both entries: the Preview tab and the Preview button in the
   // canvas. Answers live in previewAnswers only; nothing here persists.
@@ -20340,58 +20378,10 @@ function FormStudioBuilderMain(
       ) : null}
       <WidgetToasts attr={props.toastMessageAttr} />
       {" "}
-      {!isViewer || showViewerHeader ? (
-        <div className="rjsf-builder__toolbar">
-          {" "}
-          <div className="rjsf-builder__toolbar-left">
-            {" "}
-            <label className="rjsf-builder__toolbar-field">
-              {" "}
-              <span>Form title</span>{" "}
-              <input
-                className="rjsf-builder__input"
-                value={definition.title || ""}
-                onChange={(event) =>
-                  updateDefinition((current) => ({
-                    ...current,
-                    title: event.target.value
-                  }))
-                }
-              />{" "}
-            </label>{" "}
-            {!isNarrowBuilder ? formDescriptionField : null}{" "}
-          </div>{" "}
+      {(() => {
+        const toolbarRight = (
           <div className="rjsf-builder__toolbar-right">
             {" "}
-            {!isViewer && !isNarrowBuilder ? (
-              <div className="rjsf-builder__toolbar-toggles">
-                {formSettingsControls}
-              </div>
-            ) : null}{" "}
-            {!isViewer && isNarrowBuilder ? (
-              <div
-                className="rjsf-builder__toolbar-settings"
-                ref={formSettingsRef}
-              >
-                {" "}
-                <button
-                  type="button"
-                  className="rjsf-builder__button"
-                  aria-expanded={formSettingsOpen}
-                  aria-haspopup="true"
-                  onClick={() => setFormSettingsOpen((current) => !current)}
-                >
-                  {" "}
-                  Form settings ▾{" "}
-                </button>{" "}
-                {formSettingsOpen ? (
-                  <div className="rjsf-builder__toolbar-settings-pop">
-                    {formDescriptionField}
-                    {formSettingsControls}
-                  </div>
-                ) : null}{" "}
-              </div>
-            ) : null}{" "}
             {!isViewer ? (
               <button
                 type="button"
@@ -20492,9 +20482,29 @@ function FormStudioBuilderMain(
                 {clean(props.exportPdfButtonText) || "Export PDF"}{" "}
               </button>
             ) : null}{" "}
-          </div>{" "}
-        </div>
-      ) : null}{" "}
+          </div>
+        );
+        if (isViewer) {
+          return showViewerHeader ? (
+            <div className="rjsf-builder__toolbar">
+              <div className="rjsf-builder__toolbar-left">{formTitleField}</div>
+              {toolbarRight}
+            </div>
+          ) : null;
+        }
+        return headActionsHost ? (
+          createPortal(
+            <div className="rjsf-builder-head" data-fs-head-actions="">
+              {toolbarRight}
+            </div>,
+            headActionsHost
+          )
+        ) : (
+          <div className="rjsf-builder__toolbar rjsf-builder__toolbar--actions">
+            {toolbarRight}
+          </div>
+        );
+      })()}{" "}
       {!isViewer ? (
         <div className="rjsf-builder__topline">
           {" "}
@@ -20564,6 +20574,29 @@ function FormStudioBuilderMain(
               {" "}
               Document Output{" "}
             </button>{" "}
+          </div>{" "}
+          <div
+            className="rjsf-builder__toolbar-settings rjsf-builder__toolbar-settings--topline"
+            ref={formSettingsRef}
+          >
+            <button
+              type="button"
+              className="rjsf-builder__button"
+              aria-expanded={formSettingsOpen}
+              aria-haspopup="true"
+              data-fs-form-settings=""
+              title="Form title and description, label layout, fill mode, snapping"
+              onClick={() => setFormSettingsOpen((current) => !current)}
+            >
+              Form settings ▾
+            </button>
+            {formSettingsOpen ? (
+              <div className="rjsf-builder__toolbar-settings-pop">
+                {formTitleField}
+                {formDescriptionField}
+                {formSettingsControls}
+              </div>
+            ) : null}
           </div>{" "}
           <div className="rjsf-builder__stats">
             {" "}
@@ -20974,9 +21007,6 @@ function FormStudioBuilderMain(
                 {" "}
                 <div className="rjsf-builder__panel-head">
                   {" "}
-                  {!leftPanelCollapsed ? (
-                    <div className="rjsf-builder__title">Builder panels</div>
-                  ) : null}{" "}
                   <button
                     type="button"
                     className="rjsf-builder__panel-toggle"

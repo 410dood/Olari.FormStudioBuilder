@@ -1,3 +1,26 @@
+## 0.18.2 (one builder panel for both designers)
+Bill, 12/3: "the builder panels look different across both ... one more unification pass". With PDF form designer 0.10.5.
+- CHANGE: the designer's toolbox is 240 px wide (was up to 280) and has no "Builder panels" title row; the collapse button sits at the right end of the "Find a tool" line. Search box text and padding match the PDF form designer's.
+- No widget XML change.
+
+## 0.18.1 (designer head on one line)
+Bill, 12/3, on the form designer: "it takes up half the screen ... signers could even go in a separate popup". He picked the one-bar mock-up.
+- CHANGE: the designer no longer has a toolbar card. Undo, Check, Save form and the page's own buttons (Publish, Close) are drawn on the page's title row when the page has a host for them: an element with class `fs-designer-actions` inside the same `.fs-designer` block. A page without a host keeps them in a slim row of their own.
+- CHANGE: Form title, Form description, Label layout, Label width, Fill mode and the two Snap switches are behind one "Form settings" button beside the Designer | JSON Editor | Preview | Document Output tabs, at every width (it was like this on narrow screens only).
+- The viewer's header is unchanged.
+- No widget XML change.
+
+## 0.18.0 (one drawing for a list of agreements)
+Bill, 12/3, client signing with several documents: "to a client it's a list of agreements"; like DocuSign, the same signature and a tap, as long as it is the same session.
+- NEW: a client who drew their signature in the guided turn signs the next documents of the same sitting by tapping. The "Ready to sign?" bar says so and "Start signing" goes straight to the places; "Draw a new signature" opens the drawing step. A document that also asks for initials the client has not drawn yet opens the drawing step with the signature already there.
+- The drawing is kept in the page only, for the same client and 20 minutes at most; `window.olariForgetSignature()` drops it (the client signing page calls it when a hand-over starts or ends). Never for the staff-started walk.
+- No widget XML change.
+
+## 0.17.3 (printed name shows before signing)
+Bill, 12/3, CARITAS forms in client signing: "the resident's name isn't showing up".
+- CHANGE: a signer's Printed name place shows the signer's name as soon as the document waits on that signer (it was an empty line until they finished). The date still appears at signing. A document nobody can sign any more keeps the empty line.
+- No widget XML change.
+
 ## 0.17.2 (designer head on one line, like the PDF form designer)
 Bill, 12/1: save vertical space above the canvas, and the same in both designers (PDF form widget 0.10.3).
 - CHANGE: the designer's canvas head is one line: Design | Preview, then (design) "Simulate visibility rules" or (preview) Desktop | Phone width, Preview as, Start again. The "Live preview" title row is gone and the help text is the second line. Four rows above the canvas become two.

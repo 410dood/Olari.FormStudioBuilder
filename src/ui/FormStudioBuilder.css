@@ -6303,3 +6303,150 @@ textarea.fs-turn__input { min-height: 60px; resize: vertical; }
 .rjsf-builder__rich-size { padding: 4px 10px; border: 0; border-radius: 6px; background: transparent; color: var(--rb-text); font-size: 13px; line-height: 1.3; text-align: left; cursor: pointer; }
 .rjsf-builder__rich-size:hover { background: #eef2f8; }
 .rjsf-builder__rich-size.is-active { background: var(--rb-accent-tint, #e7eefc); color: var(--rb-accent-strong); font-weight: 600; }
+
+/* ============================================================
+   0.18.1 designer head on one line. The buttons (Undo, Check, Save and
+   the page's own) sit on the page's title row when the page has a host
+   (.fs-designer-actions); they are then outside .rjsf-builder, so the
+   colours and the Check pills are repeated for .rjsf-builder-head.
+   Form settings is one button beside the tabs.
+   ============================================================ */
+.rjsf-builder-head {
+  --rb-surface: #ffffff;
+  --rb-border: #d8dee9;
+  --rb-text: #14213d;
+  --rb-muted: #5f6b7a;
+  --rb-accent: #2f6feb;
+  --rb-accent-strong: #1f57c9;
+  --rb-danger: #c0362c;
+  font-family: "Inter", "Segoe UI", sans-serif;
+  color: var(--rb-text);
+  display: flex;
+  align-items: center;
+  min-width: 0;
+}
+
+.rjsf-builder-head *,
+.rjsf-builder-head *::before,
+.rjsf-builder-head *::after {
+  box-sizing: border-box;
+}
+
+.rjsf-builder-head .rjsf-builder__toolbar-right {
+  align-items: center;
+  flex-wrap: nowrap;
+  gap: 8px;
+}
+
+.rjsf-builder-head .rjsf-builder__check {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: nowrap;
+}
+
+.rjsf-builder-head .rjsf-builder__pill {
+  display: inline-flex;
+  align-items: center;
+  border-radius: 999px;
+  padding: 4px 11px;
+  font-size: 12.5px;
+  font-weight: 600;
+  line-height: 1.2;
+  border: 1px solid transparent;
+  white-space: nowrap;
+}
+
+.rjsf-builder-head .rjsf-builder__pill--bad {
+  background: rgba(192, 54, 44, 0.1);
+  color: var(--rb-danger);
+  border-color: var(--rb-danger);
+}
+
+.rjsf-builder-head .rjsf-builder__pill--ok {
+  background: rgba(30, 138, 95, 0.1);
+  color: #1e8a5f;
+  border-color: #1e8a5f;
+}
+
+.rjsf-builder-head .rjsf-builder__check-step {
+  padding: 2px 9px;
+  font-size: 15px;
+  line-height: 1.2;
+}
+
+/* no host on the page: the buttons keep a row of their own, right aligned */
+.rjsf-builder .rjsf-builder__toolbar--actions {
+  justify-content: flex-end;
+  padding: 6px 10px;
+}
+
+.rjsf-builder .rjsf-builder__toolbar--actions .rjsf-builder__toolbar-right {
+  align-items: center;
+}
+
+/* with the buttons on the title row the tabs are the widget's first line */
+.rjsf-builder > .rjsf-builder__topline {
+  margin-top: 0;
+}
+
+.rjsf-builder > .rjsf-builder__toolbar ~ .rjsf-builder__topline {
+  margin-top: 10px;
+}
+
+.rjsf-builder .rjsf-builder__topline {
+  justify-content: flex-start;
+}
+
+.rjsf-builder .rjsf-builder__topline > .rjsf-builder__stats {
+  margin-left: auto;
+}
+
+.rjsf-builder .rjsf-builder__toolbar-settings--topline {
+  align-items: center;
+}
+
+.rjsf-builder .rjsf-builder__toolbar-settings--topline > .rjsf-builder__toolbar-settings-pop {
+  left: 0;
+  right: auto;
+  width: min(380px, 88vw);
+}
+
+.rjsf-builder .rjsf-builder__toolbar-settings--topline .rjsf-builder__toolbar-field--compact {
+  min-width: 0;
+}
+
+/* ============================================================
+   0.18.2 one builder panel for both designers (PDF form designer 0.10.5):
+   240px wide, no "Builder panels" title row. The collapse button sits at
+   the right end of the "Find a tool" line.
+   ============================================================ */
+.rjsf-builder .rjsf-builder__panel--left:not(.is-collapsed):has(> .fs-toolbox) {
+  position: relative;
+}
+
+.rjsf-builder .rjsf-builder__panel--left:not(.is-collapsed):has(> .fs-toolbox) > .rjsf-builder__panel-head {
+  position: absolute;
+  top: 15px;
+  right: 12px;
+  z-index: 1;
+}
+
+.rjsf-builder .rjsf-builder__panel--left:not(.is-collapsed) > .fs-toolbox input.fs-toolbox__search {
+  width: calc(100% - 34px) !important;
+  padding: 6px 8px;
+  font-size: 13px;
+}
+
+.rjsf-builder .fs-tb-head {
+  margin-bottom: 4px;
+}
+
+/* the narrower panel: the toolbox column takes the panel's width, long lines wrap */
+.rjsf-builder .rjsf-builder__panel--left > .fs-toolbox {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.rjsf-builder .fs-tb-count {
+  white-space: normal;
+}

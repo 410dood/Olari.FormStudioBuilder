@@ -397,6 +397,24 @@ export function renderPlaceHtml(
         ? values[key] || values[`${spec.signer}.datetime`] || ""
         : values[key] || "";
   }
+  // 0.17.3: the printed name of a signer who still has to sign shows already
+  // (the server fills <signer>.name only at signing, so the line read as a
+  // missing name while the signer looked at the document). The date stays
+  // empty until they sign. Not once nobody can sign any more.
+  if (
+    !answerMode &&
+    spec.part === "name" &&
+    !text.trim() &&
+    line &&
+    line.status === "open" &&
+    !isSigningFinished(state)
+  ) {
+    // line.name is the greeting name (often the first name only): a client's
+    // printed name is the full name of the chart; another signer's name shows
+    // only when the line carries a full one.
+    const full = kind === "client" ? String(values["client.full_name"] || "") : "";
+    text = full.trim() || (/\S\s+\S/.test(line.name || "") ? line.name : "");
+  }
   const done = isInk ? Boolean(image || text.trim()) : text.trim().length > 0;
   const reason = done ? "" : emptyPlaceReason(spec, state, line, answerMode);
   const waiting = !reason && !!line && line.status === "open" && !line.turn;
@@ -1176,6 +1194,62 @@ function FillControl(props: {
   );
 }
 
+/* 0.18.0: one drawing for a list of agreements. A client who has drawn their
+   signature in a guided turn signs the next documents of the same sitting by
+   tapping: the turn starts with that drawing instead of asking again. Kept in
+   this page only (never stored), for the same client (their chart, from the
+   token context) and for a short while; a signing page forgets it when a new
+   hand-over starts or ends (window.olariForgetSignature). Not for the
+   staff-started walk with a signature pad. */
+const INK_MEMORY_MS = 20 * 60 * 1000;
+interface InkMemory {
+  who: string;
+  signature: string;
+  initials: string;
+  at: number;
+}
+let inkMemory: InkMemory | null = null;
+function inkOwnerOf(tokens: Record<string, string>, line: LineState): string {
+  if (line.kind !== "client") {
+    return "";
+  }
+  const id = String(
+    tokens["client.record_id"] ||
+      tokens["client.chart_id"] ||
+      tokens["client.full_name"] ||
+      ""
+  ).trim();
+  return id ? `client|${id}` : "";
+}
+function recallInk(who: string): InkMemory | null {
+  if (!who || !inkMemory || inkMemory.who !== who) {
+    return null;
+  }
+  if (Date.now() - inkMemory.at > INK_MEMORY_MS) {
+    inkMemory = null;
+    return null;
+  }
+  return inkMemory;
+}
+function rememberInk(who: string, signature: string, initials: string): void {
+  if (!who || !signature) {
+    return;
+  }
+  const before = recallInk(who);
+  inkMemory = {
+    who,
+    signature,
+    initials: initials || (before ? before.initials : ""),
+    at: Date.now()
+  };
+}
+if (typeof window !== "undefined") {
+  (window as unknown as { olariForgetSignature?: () => void }).olariForgetSignature =
+    () => {
+      inkMemory = null;
+    };
+}
+
 interface TurnAction {
   canExecute: boolean;
   isExecuting: boolean;
@@ -1226,6 +1300,9 @@ export function TurnHost(props: TurnHostProps): ReactElement | null {
       line={candidate}
       trigger={props.turnStart === "trigger"}
       action={props.onTurnFinish as TurnAction | undefined}
+      inkOwner={
+        props.turnStart === "trigger" ? "" : inkOwnerOf(props.tokens, candidate)
+      }
     />
   );
 }
@@ -1234,8 +1311,10 @@ function TurnRunner(props: {
   line: LineState;
   trigger: boolean;
   action: TurnAction | undefined;
+  /** who an earlier drawing belongs to ("" = never reuse one) */
+  inkOwner: string;
 }): ReactElement | null {
-  const { line, trigger } = props;
+  const { line, trigger, inkOwner } = props;
   const [stops, setStops] = useState<TurnStop[]>(() => scanStops(line.key));
   const stopsRef = useRef(stops);
   stopsRef.current = stops;
@@ -1551,6 +1630,7 @@ function TurnRunner(props: {
     }
     setMessage(null);
     setPhase("sending");
+    rememberInk(inkOwner, signature, needsInitials ? initials : "");
     action.execute({
       signature: signatureInk || signature,
       initials: needsInitials ? initialsInk || initials : "",
@@ -1563,10 +1643,13 @@ function TurnRunner(props: {
       15000
     );
   };
-  const startWalk = (): void => {
+  const startWalk = (
+    withSignature: string = signature,
+    withInitials: string = initials
+  ): void => {
     Promise.all([
-      cropInkDataUrl(signature),
-      needsInitials ? cropInkDataUrl(initials) : Promise.resolve("")
+      cropInkDataUrl(withSignature),
+      needsInitials ? cropInkDataUrl(withInitials) : Promise.resolve("")
     ]).then(([nextSignatureInk, nextInitialsInk]) => {
       setSignatureInk(nextSignatureInk);
       setInitialsInk(nextInitialsInk);
@@ -1590,9 +1673,63 @@ function TurnRunner(props: {
     .filter(Boolean)
     .join(" · ");
 
+  /* the drawing of an earlier document of this sitting, when it covers what
+     this document asks for (initials too, if it has any) */
+  const earlier = recallInk(inkOwner);
+  const earlierFits = !!earlier && (!needsInitials || !!earlier.initials);
+  const startWithEarlier = (): void => {
+    if (!earlier) {
+      setPhase("draw");
+      return;
+    }
+    setSignature(earlier.signature);
+    if (earlier.initials) {
+      setInitials(earlier.initials);
+    }
+    if (!earlierFits) {
+      // initials are new on this document: draw only those
+      setPhase("draw");
+      return;
+    }
+    setMessage(null);
+    startWalk(earlier.signature, earlier.initials);
+  };
+
   if (phase === "idle") {
     if (trigger) {
       return null;
+    }
+    if (earlier) {
+      return createPortal(
+        <div className="fs-turn fs-turn__bar" role="group" aria-label="Signing">
+          <div className="fs-turn__bar-info">
+            <b>Ready to sign{line.name ? `, ${line.name}` : ""}?</b>
+            <span className="fs-turn__hint">
+              Read the document first. {counts}.{" "}
+              {earlierFits
+                ? "You sign with the signature you drew before: just tap each place."
+                : "Your signature is the one you drew before; this document also asks for your initials."}
+            </span>
+          </div>
+          <div className="fs-turn__bar-btns">
+            <button
+              type="button"
+              className="fs-turn__btn"
+              onClick={() => setPhase("draw")}
+            >
+              Draw a new signature
+            </button>
+            <button
+              type="button"
+              className="fs-turn__btn fs-turn__btn--primary"
+              onClick={startWithEarlier}
+            >
+              Start signing
+            </button>
+          </div>
+        </div>,
+        document.body
+      );
     }
     return createPortal(
       <div className="fs-turn fs-turn__bar" role="group" aria-label="Signing">
@@ -1771,7 +1908,7 @@ function TurnRunner(props: {
               type="button"
               className="fs-turn__btn fs-turn__btn--primary"
               disabled={!signature || (needsInitials && !initials)}
-              onClick={startWalk}
+              onClick={() => startWalk()}
             >
               Start
             </button>
