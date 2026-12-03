@@ -1,3 +1,8 @@
+## 0.18.4 (long tool names end in "…")
+Found by the 12/3 end-to-end run: in the 240 px toolbox "Client primary address (full)" and "Emergency contact relationship" were cut off without an ellipsis.
+- FIX: a tool name that does not fit ends in "…" (the full name is still in the tooltip).
+- No widget XML change.
+
 ## 0.18.3 (OLA-2116: Key box, "Section titles")
 Heather, 12/3 (OLA-2116 Document Feedback).
 - FIX: the Key box of a field can be emptied and retyped, and an underscore can be typed at the end. The key is cleaned and made unique when the box is left or Enter is pressed (Escape or an empty box puts the old key back). Before, each keystroke was cleaned at once: clearing the box refilled it with "field" and "name_" lost its underscore while typing.

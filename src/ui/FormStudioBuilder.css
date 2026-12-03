@@ -6450,3 +6450,13 @@ textarea.fs-turn__input { min-height: 60px; resize: vertical; }
 .rjsf-builder .fs-tb-count {
   white-space: normal;
 }
+
+/* 0.18.4: a tool name longer than the 240px panel ends in "…" (it was cut off bare) */
+.rjsf-builder .fs-tool__text > .fs-tool-text {
+  display: block;
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
