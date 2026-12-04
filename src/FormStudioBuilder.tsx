@@ -1488,6 +1488,18 @@ function escapeHtml(value: string): string {
     .replace(/"/g, "&quot;")
     .replace(/'/g, "&#39;");
 }
+/** 0.19.0 (OLA-2116): the form title the finished document prints above the
+ *  form. The Mendix page draws it, so the designer shows it on top of its
+ *  printed-output previews (never in the viewer). The page hides it with its
+ *  own CSS when the form's "Form title on the document" is off. */
+function designerPrintTitleHtml(title: unknown): string {
+  const text = clean(title);
+  return text
+    ? `<h2 class="rjsf-builder__print-title" data-fs-print-title="">${escapeHtml(
+        text
+      )}</h2>`
+    : "";
+}
 function stringifyTokenValue(value: unknown): string {
   if (value === null || value === undefined) {
     return "";
@@ -5015,6 +5027,54 @@ function resolveInsertIndex(
     }
   });
   return lastIndex >= 0 ? lastIndex + 1 : components.length;
+}
+/** Where a field dropped on the designer canvas goes (0.19.0): the group of
+ *  the field it was dropped on (or of the section / column it was dropped
+ *  in), before or after that field. The same placement addComponentInSection
+ *  uses for new fields; client data and shared field drops use it. */
+interface CanvasDropPlace {
+  section: string | undefined;
+  targetKey?: string;
+  placement?: DropPlacement;
+  sectionColumn?: number;
+}
+function insertComponentAtDrop(
+  components: FormComponent[],
+  component: FormComponent,
+  at: CanvasDropPlace
+): FormComponent[] {
+  const sectionMeta = resolveSectionMeta(components, at.section, at.targetKey);
+  const targetComponent = at.targetKey
+    ? components.find((item) => item.key === at.targetKey)
+    : undefined;
+  const sectionColumn =
+    sectionMeta.sectionColumns && sectionMeta.sectionColumns > 1
+      ? clamp(
+          Math.floor(
+            Number(at.sectionColumn || targetComponent?.sectionColumn || 1)
+          ),
+          1,
+          sectionMeta.sectionColumns
+        )
+      : undefined;
+  const insertIndex = resolveInsertIndex(
+    components,
+    sectionMeta.section,
+    at.targetKey,
+    at.placement || "after"
+  );
+  const next = [...components];
+  next.splice(insertIndex, 0, {
+    ...component,
+    section: sectionMeta.section,
+    sectionId: sectionMeta.sectionId,
+    sectionOrder: sectionMeta.sectionOrder,
+    sectionColumns: sectionMeta.sectionColumns,
+    sectionColumn,
+    sectionCollapsible: sectionMeta.sectionCollapsible,
+    sectionCollapsedByDefault: sectionMeta.sectionCollapsedByDefault
+  });
+  return next;
 }
 function resolveSectionMeta(
   components: FormComponent[],
@@ -10573,6 +10633,16 @@ function ObjectTemplate(props: any): ReactElement {
       placement?: DropPlacement,
       sectionColumn?: number
     ) => void;
+    /** 0.19.0: a "Staff can edit" client data tool or a shared field dropped
+     *  on a field, a slot, a column or a section's drop area. */
+    onPreviewDropTokenField?: (
+      kind: "client" | "shared",
+      tokenKey: string,
+      section: string | undefined,
+      targetKey?: string,
+      placement?: DropPlacement,
+      sectionColumn?: number
+    ) => void;
     onPreviewGapDrop?: (
       payload: GapDropPayload,
       beforeSectionKey: string | null
@@ -10704,6 +10774,10 @@ function ObjectTemplate(props: any): ReactElement {
   const onPreviewDropSystemTemplate =
     typeof formContext.onPreviewDropSystemTemplate === "function"
       ? formContext.onPreviewDropSystemTemplate
+      : undefined;
+  const onPreviewDropTokenField =
+    typeof formContext.onPreviewDropTokenField === "function"
+      ? formContext.onPreviewDropTokenField
       : undefined;
   const onPreviewGapDrop =
     typeof formContext.onPreviewGapDrop === "function"
@@ -11151,6 +11225,24 @@ function ObjectTemplate(props: any): ReactElement {
         setDragOverSectionKey(null);
         return;
       }
+      const clientTokenKey = getDragData(event.dataTransfer, DRAG_TYPE_CLIENT);
+      const sharedTokenKey = clientTokenKey
+        ? ""
+        : getDragData(event.dataTransfer, DRAG_TYPE_SHARED);
+      if ((clientTokenKey || sharedTokenKey) && onPreviewDropTokenField) {
+        onPreviewDropTokenField(
+          clientTokenKey ? "client" : "shared",
+          clientTokenKey || sharedTokenKey,
+          section,
+          targetKey,
+          placement,
+          sectionColumn
+        );
+        setDragOverKey(null);
+        setDragOverSlot(null);
+        setDragOverSectionKey(null);
+        return;
+      }
       const componentId = getDragData(event.dataTransfer, DRAG_TYPE_COMPONENT);
       if (componentId && onPreviewMoveComponent) {
         onPreviewMoveComponent(
@@ -11169,6 +11261,7 @@ function ObjectTemplate(props: any): ReactElement {
       formContext.componentMetaByKey,
       onPreviewDropField,
       onPreviewDropSystemTemplate,
+      onPreviewDropTokenField,
       onPreviewMoveComponent,
       onPreviewReorder
     ]
@@ -12878,6 +12971,413 @@ function richColorMatches(stored: string, option: string): boolean {
   probe.style.color = option;
   return probe.style.color === stored;
 }
+/** 0.19.0 (OLA-2116): indent and line spacing. Both are inline styles on the
+ *  paragraph (heading, list item), like alignment, so the form, Preview,
+ *  Document Output and the PDF all show them. Indent is a left margin in steps
+ *  of 24px (at most 6); in a list the browser nests or un-nests the list item
+ *  instead. Line spacing is a line-height; choosing one also takes the
+ *  line-height off everything inside the paragraph (pasted Word text carries
+ *  its own spacing on spans, which is what kept text "stuck" in double
+ *  spacing). */
+const RICH_INDENT_STEP_PX = 24;
+const RICH_INDENT_MAX_STEPS = 6;
+const RICH_LINE_SPACINGS: Array<{ value: string; label: string }> = [
+  { value: "", label: "Default" },
+  { value: "1", label: "Single (1.0)" },
+  { value: "1.15", label: "1.15" },
+  { value: "1.5", label: "1.5" },
+  { value: "2", label: "Double (2.0)" }
+];
+const RICH_BLOCK_TAGS = [
+  "P",
+  "H1",
+  "H2",
+  "H3",
+  "H4",
+  "H5",
+  "H6",
+  "DIV",
+  "BLOCKQUOTE",
+  "PRE",
+  "LI"
+];
+/** Elements that end a run of loose text (text outside any paragraph). */
+const RICH_RUN_BREAK_TAGS = RICH_BLOCK_TAGS.concat([
+  "UL",
+  "OL",
+  "TABLE",
+  "HR",
+  "FIGURE",
+  "SECTION",
+  "ARTICLE",
+  "HEADER",
+  "FOOTER",
+  "DL"
+]);
+/** What "Clear formatting" also takes off a paragraph and its contents. */
+const RICH_SPACING_PROPERTIES = [
+  "line-height",
+  "margin",
+  "padding-left",
+  "text-indent"
+];
+function richIsBlock(node: Node | null): node is HTMLElement {
+  return (
+    node instanceof HTMLElement &&
+    RICH_BLOCK_TAGS.indexOf(node.tagName) >= 0 &&
+    !node.classList.contains("fs-page-break")
+  );
+}
+function richDropEmptyStyle(element: HTMLElement): void {
+  if (!(element.getAttribute("style") || "").trim()) {
+    element.removeAttribute("style");
+  }
+}
+function richUnwrapBareSpans(root: HTMLElement): void {
+  root.querySelectorAll("span").forEach((span) => {
+    if (!span.attributes.length && span.parentNode) {
+      span.replaceWith(...Array.from(span.childNodes));
+    }
+  });
+}
+/** The paragraph (heading, list item, ...) a node sits in; null for text
+ *  outside any paragraph (straight in the editor or in a table cell). */
+function richBlockOf(editor: HTMLElement, node: Node | null): HTMLElement | null {
+  let element: Element | null =
+    node instanceof Element ? node : node?.parentElement || null;
+  while (element && element !== editor && editor.contains(element)) {
+    if (richIsBlock(element)) {
+      return element;
+    }
+    if (element.tagName === "TD" || element.tagName === "TH") {
+      return null;
+    }
+    element = element.parentElement;
+  }
+  return null;
+}
+/** Loose text around `child` (a child of the editor or of a table cell, not
+ *  in a paragraph) becomes a paragraph of its own, so it can carry an indent
+ *  or a line spacing. Whitespace between paragraphs is left alone. */
+function richWrapLooseRun(container: HTMLElement, child: Node): HTMLElement | null {
+  const ends = (node: Node | null): boolean =>
+    !node ||
+    (node instanceof HTMLElement &&
+      RICH_RUN_BREAK_TAGS.indexOf(node.tagName) >= 0);
+  if (ends(child)) {
+    return null;
+  }
+  let first: Node = child;
+  while (first.previousSibling && !ends(first.previousSibling)) {
+    first = first.previousSibling;
+  }
+  const nodes: Node[] = [];
+  for (let node: Node | null = first; node && !ends(node); node = node.nextSibling) {
+    nodes.push(node);
+  }
+  const hasContent = nodes.some(
+    (node) =>
+      node.nodeType === Node.ELEMENT_NODE || clean(node.textContent).length > 0
+  );
+  if (!hasContent) {
+    return null;
+  }
+  const paragraph = document.createElement("p");
+  container.insertBefore(paragraph, first);
+  nodes.forEach((node) => paragraph.appendChild(node));
+  return paragraph;
+}
+/** The paragraphs the selection touches, in document order. With wrapLoose,
+ *  loose text it touches becomes a paragraph first. A paragraph the
+ *  selection only reaches at its very start (a triple-click) is left out, and
+ *  so are wrapper divs that only hold other touched paragraphs. */
+function richSelectedBlocks(
+  editor: HTMLElement,
+  wrapLoose: boolean
+): HTMLElement[] {
+  const selection = window.getSelection();
+  if (!selection || selection.rangeCount === 0) {
+    return [];
+  }
+  const range = selection.getRangeAt(0);
+  if (!editor.contains(range.commonAncestorContainer)) {
+    return [];
+  }
+  const { startContainer, startOffset, endContainer, endOffset } = range;
+  const blocks: HTMLElement[] = [];
+  const add = (block: HTMLElement | null): void => {
+    if (block && blocks.indexOf(block) < 0) {
+      blocks.push(block);
+    }
+  };
+  editor
+    .querySelectorAll<HTMLElement>(RICH_BLOCK_TAGS.join(","))
+    .forEach((element) => {
+      if (richIsBlock(element) && range.intersectsNode(element)) {
+        add(element);
+      }
+    });
+  const startBlock = richBlockOf(editor, startContainer);
+  add(startBlock);
+  if (range.collapsed) {
+    add(richBlockOf(editor, endContainer));
+  } else {
+    const endBlock = richBlockOf(editor, endContainer);
+    if (endBlock && endBlock !== startBlock && blocks.indexOf(endBlock) >= 0) {
+      const lead = document.createRange();
+      lead.setStart(endBlock, 0);
+      lead.setEnd(endContainer, endOffset);
+      if (!lead.toString()) {
+        blocks.splice(blocks.indexOf(endBlock), 1);
+      }
+    }
+  }
+  if (wrapLoose) {
+    const containers: HTMLElement[] = [editor].concat(
+      Array.from(editor.querySelectorAll<HTMLElement>("td,th"))
+    );
+    const touched: Array<[HTMLElement, Node]> = [];
+    containers.forEach((container) => {
+      Array.from(container.childNodes).forEach((child, index) => {
+        if (
+          child instanceof HTMLElement &&
+          RICH_RUN_BREAK_TAGS.indexOf(child.tagName) >= 0
+        ) {
+          return;
+        }
+        const atCaret =
+          startContainer === container &&
+          (index === startOffset || index === startOffset - 1);
+        if (atCaret || range.intersectsNode(child)) {
+          touched.push([container, child]);
+        }
+      });
+    });
+    touched.forEach(([container, child]) => {
+      if (child.parentNode === container) {
+        add(richWrapLooseRun(container, child));
+      }
+    });
+  }
+  const result = blocks.filter(
+    (block) =>
+      !(
+        (block.tagName === "DIV" || block.tagName === "BLOCKQUOTE") &&
+        blocks.some((other) => other !== block && block.contains(other))
+      )
+  );
+  result.sort((a, b) =>
+    a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING ? -1 : 1
+  );
+  return result;
+}
+/** Runs a change that moves nodes around (wrapping loose text, unwrapping
+ *  spans) and puts the selection back on the same text afterwards. */
+function richKeepingSelection(editor: HTMLElement, change: () => void): void {
+  const selection = window.getSelection();
+  const range =
+    selection && selection.rangeCount > 0 ? selection.getRangeAt(0) : null;
+  const saved = range
+    ? {
+        startContainer: range.startContainer,
+        startOffset: range.startOffset,
+        endContainer: range.endContainer,
+        endOffset: range.endOffset
+      }
+    : null;
+  change();
+  if (
+    !selection ||
+    !saved ||
+    !editor.contains(saved.startContainer) ||
+    !editor.contains(saved.endContainer)
+  ) {
+    return;
+  }
+  try {
+    const restored = document.createRange();
+    restored.setStart(saved.startContainer, saved.startOffset);
+    restored.setEnd(saved.endContainer, saved.endOffset);
+    selection.removeAllRanges();
+    selection.addRange(restored);
+  } catch (error) {
+    // the old position no longer exists: keep the browser's selection
+  }
+}
+function richInList(editor: HTMLElement, block: HTMLElement): boolean {
+  const item = block.closest("li");
+  return Boolean(item && editor.contains(item));
+}
+/** The paragraph's own indent in steps (a pasted margin such as 0.5in counts
+ *  as the nearest step). */
+function richIndentStepOf(element: HTMLElement): number {
+  if (!element.style.marginLeft) {
+    return 0;
+  }
+  const pixels = parseFloat(getComputedStyle(element).marginLeft) || 0;
+  return clamp(
+    Math.round(pixels / RICH_INDENT_STEP_PX),
+    0,
+    RICH_INDENT_MAX_STEPS
+  );
+}
+/** Increase (1) or decrease (-1) the indent of the selected paragraphs. In a
+ *  list the browser nests / un-nests the list items. */
+function richIndentBlocks(editor: HTMLElement, direction: 1 | -1): void {
+  const blocks = richSelectedBlocks(editor, true);
+  if (!blocks.length) {
+    return;
+  }
+  if (blocks.every((block) => richInList(editor, block))) {
+    document.execCommand("styleWithCSS", false, "false");
+    document.execCommand(direction > 0 ? "indent" : "outdent");
+    richDropNoOpSpans(editor);
+    return;
+  }
+  blocks.forEach((block) => {
+    if (richInList(editor, block)) {
+      return;
+    }
+    const step = richIndentStepOf(block);
+    const next = clamp(step + direction, 0, RICH_INDENT_MAX_STEPS);
+    if (next === step) {
+      return;
+    }
+    if (next === 0) {
+      block.style.removeProperty("margin-left");
+    } else {
+      block.style.marginLeft = `${next * RICH_INDENT_STEP_PX}px`;
+    }
+    richDropEmptyStyle(block);
+  });
+}
+/** Inherited properties for which "inherit" changes nothing on a span. */
+const RICH_NO_OP_INHERIT = [
+  "color",
+  "font-family",
+  "font-size",
+  "font-style",
+  "font-variant",
+  "font-weight",
+  "letter-spacing",
+  "line-height",
+  "text-transform",
+  "word-spacing"
+];
+/** The browser's list indent / outdent can leave
+ *  <span style="color: inherit;"> around the moved text: drop such values and
+ *  unwrap the spans they leave bare. */
+function richDropNoOpSpans(editor: HTMLElement): void {
+  editor.querySelectorAll<HTMLElement>("span[style]").forEach((span) => {
+    RICH_NO_OP_INHERIT.forEach((property) => {
+      if (span.style.getPropertyValue(property).trim() === "inherit") {
+        span.style.removeProperty(property);
+      }
+    });
+    richDropEmptyStyle(span);
+  });
+  richUnwrapBareSpans(editor);
+}
+/** Alignment of the selected paragraphs, to put back after the browser's
+ *  "removeFormat" (it empties text-align on every paragraph the selection
+ *  touches; Clear formatting keeps alignment). */
+function richRememberAlignment(
+  editor: HTMLElement
+): Array<{ block: HTMLElement; align: string }> {
+  return richSelectedBlocks(editor, false)
+    .map((block) => {
+      const attribute = (block.getAttribute("align") || "").toLowerCase();
+      return {
+        block,
+        align:
+          block.style.textAlign ||
+          (attribute === "center" ||
+          attribute === "right" ||
+          attribute === "justify"
+            ? attribute
+            : "")
+      };
+    })
+    .filter((item) => item.align);
+}
+function richRestoreAlignment(
+  kept: Array<{ block: HTMLElement; align: string }>
+): void {
+  kept.forEach(({ block, align }) => {
+    if (block.isConnected && !block.style.textAlign && !block.getAttribute("align")) {
+      block.style.textAlign = align;
+    }
+  });
+}
+/** Shift+Tab only outdents when there is something to outdent; otherwise it
+ *  moves the focus back as usual. */
+function richCanOutdent(editor: HTMLElement): boolean {
+  return richSelectedBlocks(editor, false).some(
+    (block) => richInList(editor, block) || richIndentStepOf(block) > 0
+  );
+}
+/** Line spacing on the selected paragraphs ("" = Default: no spacing of its
+ *  own, and none on a pasted wrapper around it either). */
+function richSetLineSpacing(editor: HTMLElement, value: string): void {
+  richSelectedBlocks(editor, true).forEach((block) => {
+    block.querySelectorAll<HTMLElement>("[style]").forEach((inner) => {
+      inner.style.removeProperty("line-height");
+      richDropEmptyStyle(inner);
+    });
+    if (value) {
+      block.style.lineHeight = value;
+    } else {
+      block.style.removeProperty("line-height");
+      for (
+        let up = block.parentElement;
+        up && up !== editor && editor.contains(up);
+        up = up.parentElement
+      ) {
+        up.style.removeProperty("line-height");
+        richDropEmptyStyle(up);
+      }
+    }
+    richDropEmptyStyle(block);
+  });
+  richUnwrapBareSpans(editor);
+}
+/** "Clear formatting" also takes line spacing, indent and paragraph margins
+ *  off the selected paragraphs and everything inside them (the browser's own
+ *  command only clears text styles). Alignment stays. */
+function richClearBlockSpacing(editor: HTMLElement): void {
+  richSelectedBlocks(editor, false).forEach((block) => {
+    [block]
+      .concat(Array.from(block.querySelectorAll<HTMLElement>("[style]")))
+      .forEach((element) => {
+        RICH_SPACING_PROPERTIES.forEach((property) =>
+          element.style.removeProperty(property)
+        );
+        richDropEmptyStyle(element);
+      });
+    for (
+      let up = block.parentElement;
+      up && up !== editor && editor.contains(up);
+      up = up.parentElement
+    ) {
+      up.style.removeProperty("line-height");
+      richDropEmptyStyle(up);
+    }
+  });
+  richUnwrapBareSpans(editor);
+}
+/** The line spacing of the paragraph the caret is in ("" = Default). */
+function richCurrentLineSpacing(editor: HTMLElement | null): string {
+  const selection = window.getSelection();
+  if (!editor || !selection || selection.rangeCount === 0) {
+    return "";
+  }
+  const block = richBlockOf(editor, selection.anchorNode);
+  return block ? block.style.lineHeight : "";
+}
+const RICH_INDENT_ICON_DECREASE = "M2 3.5h12M8 6.5h6M8 9.5h6M2 12.5h12M5.5 6L3 8l2.5 2";
+const RICH_INDENT_ICON_INCREASE = "M2 3.5h12M8 6.5h6M8 9.5h6M2 12.5h12M2.5 6L5 8l-2.5 2";
+const RICH_LINE_SPACING_ICON =
+  "M7.5 3.5h6.5M7.5 8h6.5M7.5 12.5h6.5M3.5 3.2v9.6M1.8 4.8l1.7-1.7 1.7 1.7M1.8 11.2l1.7 1.7 1.7-1.7";
 /** Word count of a text block's stored HTML (the Edit text window header). */
 function richTextWordCount(html: string): number {
   const text = String(html || "")
@@ -13052,7 +13552,11 @@ const RICH_TEMPLATE_TOOLS: Array<{
   },
   { command: "insertUnorderedList", label: "• List", title: "Bulleted list" },
   { command: "insertOrderedList", label: "1. List", title: "Numbered list" },
-  { command: "removeFormat", label: "Tx", title: "Clear formatting" }
+  {
+    command: "removeFormat",
+    label: "Tx",
+    title: "Clear formatting (also line spacing and indent)"
+  }
 ];
 const RichTemplateEditor = forwardRef<
   RichTemplateEditorHandle,
@@ -13064,7 +13568,10 @@ const RichTemplateEditor = forwardRef<
   const [currentAlign, setCurrentAlign] = useState<RichAlign>("left");
   const [currentColor, setCurrentColor] = useState("");
   const [currentSize, setCurrentSize] = useState("");
-  const [openMenu, setOpenMenu] = useState<"" | "color" | "size">("");
+  const [currentSpacing, setCurrentSpacing] = useState("");
+  const [openMenu, setOpenMenu] = useState<"" | "color" | "size" | "spacing">(
+    ""
+  );
   const pendingSizeRef = useRef<string | undefined>(undefined);
   const toolbarRef = useRef<HTMLDivElement | null>(null);
   const refreshAlign = useCallback(() => {
@@ -13072,6 +13579,7 @@ const RichTemplateEditor = forwardRef<
     setCurrentAlign(richCurrentAlign(editor));
     setCurrentColor(richCurrentInline(editor, "color"));
     setCurrentSize(richCurrentInline(editor, "fontSize"));
+    setCurrentSpacing(richCurrentLineSpacing(editor));
   }, []);
   // a color or size menu closes on a click elsewhere or Esc
   useEffect(() => {
@@ -13212,15 +13720,21 @@ const RichTemplateEditor = forwardRef<
       editor.focus();
       restoreSelection();
       try {
+        const keptAlignment =
+          command === "removeFormat" ? richRememberAlignment(editor) : [];
         // prefer <b>/<i>/<u> tags over style spans in the stored template
         document.execCommand("styleWithCSS", false, "false");
         document.execCommand(command, false, arg);
+        richRestoreAlignment(keptAlignment);
         if (command.indexOf("justify") === 0) {
           normalizeRichAlignment(editor);
         }
         if (command === "foreColor" || command === "fontSize") {
           normalizeRichFonts(editor, pendingSizeRef.current);
           pendingSizeRef.current = undefined;
+        }
+        if (command === "removeFormat") {
+          richKeepingSelection(editor, () => richClearBlockSpacing(editor));
         }
       } catch (error) {
         fsReportError("formatting template text", error);
@@ -13231,6 +13745,7 @@ const RichTemplateEditor = forwardRef<
       setCurrentAlign(richCurrentAlign(editor));
       setCurrentColor(richCurrentInline(editor, "color"));
       setCurrentSize(richCurrentInline(editor, "fontSize"));
+      setCurrentSpacing(richCurrentLineSpacing(editor));
     },
     [emit, restoreSelection, saveSelection]
   );
@@ -13256,6 +13771,43 @@ const RichTemplateEditor = forwardRef<
       exec("fontSize", "7");
     },
     [exec]
+  );
+  /** 0.19.0: paragraph actions (indent, line spacing). Like the other
+   *  toolbar actions each one is saved at once, so it is one Undo step. */
+  const runBlockAction = useCallback(
+    (what: string, action: (editor: HTMLElement) => void) => {
+      const editor = editorRef.current;
+      if (!editor) {
+        return;
+      }
+      editor.focus();
+      restoreSelection();
+      try {
+        richKeepingSelection(editor, () => action(editor));
+      } catch (error) {
+        fsReportError(what, error);
+      }
+      saveSelection();
+      emit();
+      refreshAlign();
+    },
+    [emit, refreshAlign, restoreSelection, saveSelection]
+  );
+  const indentBy = useCallback(
+    (direction: 1 | -1) =>
+      runBlockAction("indenting template text", (editor) =>
+        richIndentBlocks(editor, direction)
+      ),
+    [runBlockAction]
+  );
+  const applySpacing = useCallback(
+    (value: string) => {
+      setOpenMenu("");
+      runBlockAction("setting the line spacing", (editor) =>
+        richSetLineSpacing(editor, value)
+      );
+    },
+    [runBlockAction]
   );
   // Inline / window: focus on open, with the caret where the double-click was.
   const autoFocus = Boolean(props.autoFocus);
@@ -13485,6 +14037,24 @@ const RichTemplateEditor = forwardRef<
           return;
         }
         if (
+          event.key === "Tab" &&
+          !event.ctrlKey &&
+          !event.metaKey &&
+          !event.altKey &&
+          !event.nativeEvent.isComposing
+        ) {
+          // Tab / Shift+Tab indent like the toolbar buttons (in a list: nest /
+          // un-nest the item). Shift+Tab with nothing to outdent moves the
+          // focus back as usual, so the keyboard is never trapped here.
+          const editor = editorRef.current;
+          if (editor && (!event.shiftKey || richCanOutdent(editor))) {
+            event.preventDefault();
+            event.stopPropagation();
+            indentBy(event.shiftKey ? -1 : 1);
+          }
+          return;
+        }
+        if (
           (event.ctrlKey || event.metaKey) &&
           !event.shiftKey &&
           !event.altKey
@@ -13682,6 +14252,107 @@ const RichTemplateEditor = forwardRef<
                     </svg>
                   </button>
                 ))}
+              </span>
+            ) : null}
+            {tool.command === "insertOrderedList" ? (
+              <span
+                className="rjsf-builder__rich-group"
+                role="group"
+                aria-label="Indent and line spacing"
+              >
+                <button
+                  type="button"
+                  className="rjsf-builder__rich-tool rjsf-builder__rich-tool--icon"
+                  title="Decrease indent (Shift+Tab)"
+                  aria-label="Decrease indent"
+                  onMouseDown={keepSelection}
+                  onClick={() => indentBy(-1)}
+                >
+                  <svg viewBox="0 0 16 16" width="15" height="15" aria-hidden="true">
+                    <path
+                      d={RICH_INDENT_ICON_DECREASE}
+                      stroke="currentColor"
+                      strokeWidth="1.6"
+                      strokeLinecap="round"
+                      strokeLinejoin="round"
+                      fill="none"
+                    />
+                  </svg>
+                </button>
+                <button
+                  type="button"
+                  className="rjsf-builder__rich-tool rjsf-builder__rich-tool--icon"
+                  title="Increase indent (Tab)"
+                  aria-label="Increase indent"
+                  onMouseDown={keepSelection}
+                  onClick={() => indentBy(1)}
+                >
+                  <svg viewBox="0 0 16 16" width="15" height="15" aria-hidden="true">
+                    <path
+                      d={RICH_INDENT_ICON_INCREASE}
+                      stroke="currentColor"
+                      strokeWidth="1.6"
+                      strokeLinecap="round"
+                      strokeLinejoin="round"
+                      fill="none"
+                    />
+                  </svg>
+                </button>
+                <span className="rjsf-builder__rich-menu-host">
+                  <button
+                    type="button"
+                    className={`rjsf-builder__rich-tool rjsf-builder__rich-tool--menu${
+                      openMenu === "spacing" ? " is-active" : ""
+                    }`}
+                    title="Line spacing"
+                    aria-label="Line spacing"
+                    aria-haspopup="true"
+                    aria-expanded={openMenu === "spacing"}
+                    onMouseDown={keepSelection}
+                    onClick={() =>
+                      setOpenMenu((current) =>
+                        current === "spacing" ? "" : "spacing"
+                      )
+                    }
+                  >
+                    <svg viewBox="0 0 16 16" width="15" height="15" aria-hidden="true">
+                      <path
+                        d={RICH_LINE_SPACING_ICON}
+                        stroke="currentColor"
+                        strokeWidth="1.5"
+                        strokeLinecap="round"
+                        strokeLinejoin="round"
+                        fill="none"
+                      />
+                    </svg>
+                    <span className="rjsf-builder__rich-caret" aria-hidden="true">
+                      ▾
+                    </span>
+                  </button>
+                  {openMenu === "spacing" ? (
+                    <span
+                      className="rjsf-builder__rich-menu rjsf-builder__rich-menu--sizes rjsf-builder__rich-menu--spacing"
+                      role="menu"
+                      aria-label="Line spacing"
+                    >
+                      {RICH_LINE_SPACINGS.map((option) => (
+                        <button
+                          key={option.label}
+                          type="button"
+                          role="menuitemradio"
+                          aria-checked={currentSpacing === option.value}
+                          className={`rjsf-builder__rich-size${
+                            currentSpacing === option.value ? " is-active" : ""
+                          }`}
+                          onMouseDown={keepSelection}
+                          onClick={() => applySpacing(option.value)}
+                        >
+                          {option.label}
+                        </button>
+                      ))}
+                    </span>
+                  ) : null}
+                </span>
               </span>
             ) : null}
           </Fragment>
@@ -17003,7 +17674,11 @@ function FormStudioBuilderMain(
           {hasMeaningfulHtml(documentPreviewBodyHtml) ? (
             <div
               className="rjsf-builder__document-preview-body rjsf-builder__output-style-preview"
-              dangerouslySetInnerHTML={htmlProp(documentPreviewBodyHtml)}
+              dangerouslySetInnerHTML={htmlProp(
+                (props.viewMode === "designer"
+                  ? designerPrintTitleHtml(definition.title)
+                  : "") + documentPreviewBodyHtml
+              )}
             />
           ) : (
             <div className="rjsf-builder__help">
@@ -18103,7 +18778,11 @@ function FormStudioBuilderMain(
     [updateDefinition]
   );
   const addSharedField = useCallback(
-    (entry: SharedFieldCatalogEntry, beforeSectionKey?: string | null) => {
+    (
+      entry: SharedFieldCatalogEntry,
+      beforeSectionKey?: string | null,
+      at?: CanvasDropPlace
+    ) => {
       updateDefinition((current) => {
         const existing = current.components.find(
           (component) => clean(component.sharedFieldRef) === entry.tokenKey
@@ -18170,6 +18849,12 @@ function FormStudioBuilderMain(
         };
         setSelectedId(component.id);
         setMessage("");
+        if (at) {
+          return {
+            ...current,
+            components: insertComponentAtDrop(current.components, component, at)
+          };
+        }
         if (beforeSectionKey !== undefined) {
           const gapId = makeId("sec");
           const next = [
@@ -18187,7 +18872,11 @@ function FormStudioBuilderMain(
     [updateDefinition]
   );
   const addClientField = useCallback(
-    (entry: ClientFieldCatalogEntry, beforeSectionKey?: string | null) => {
+    (
+      entry: ClientFieldCatalogEntry,
+      beforeSectionKey?: string | null,
+      at?: CanvasDropPlace
+    ) => {
       updateDefinition((current) => {
         const existing = current.components.find(
           (component) => clean(component.prefillTokenKey) === entry.tokenKey
@@ -18218,6 +18907,12 @@ function FormStudioBuilderMain(
         };
         setSelectedId(component.id);
         setMessage("");
+        if (at) {
+          return {
+            ...current,
+            components: insertComponentAtDrop(current.components, component, at)
+          };
+        }
         if (beforeSectionKey !== undefined) {
           const gapId = makeId("sec");
           const next = [
@@ -19089,6 +19784,36 @@ function FormStudioBuilderMain(
       });
     },
     [updateDefinition]
+  );
+  /** 0.19.0: a "Staff can edit" client data tool or a shared field dropped
+   *  on the canvas adds the same field a click adds, where it was dropped. */
+  const addTokenFieldInSection = useCallback(
+    (
+      kind: "client" | "shared",
+      tokenKey: string,
+      section: string | undefined,
+      targetKey?: string,
+      placement: DropPlacement = "after",
+      sectionColumn?: number
+    ) => {
+      const at: CanvasDropPlace = { section, targetKey, placement, sectionColumn };
+      if (kind === "client") {
+        const clientEntry = clientFieldCatalog.find(
+          (item) => item.tokenKey === tokenKey
+        );
+        if (clientEntry) {
+          addClientField(clientEntry, undefined, at);
+        }
+        return;
+      }
+      const sharedEntry = sharedFieldCatalog.find(
+        (item) => item.tokenKey === tokenKey
+      );
+      if (sharedEntry) {
+        addSharedField(sharedEntry, undefined, at);
+      }
+    },
+    [addClientField, addSharedField, clientFieldCatalog, sharedFieldCatalog]
   );
   const addSystemTemplateInSection = useCallback(
     (
@@ -20237,7 +20962,11 @@ function FormStudioBuilderMain(
           <div
             className="rjsf-builder__document-preview-body rjsf-builder__output-style-preview"
             data-fs-preview-print=""
-            dangerouslySetInnerHTML={htmlProp(previewPrintHtml)}
+            dangerouslySetInnerHTML={htmlProp(
+              (props.viewMode === "designer"
+                ? designerPrintTitleHtml(definition.title)
+                : "") + previewPrintHtml
+            )}
           />
         ) : (
           <div className="rjsf-builder__help">
@@ -21288,6 +22017,27 @@ function FormStudioBuilderMain(
                                           type="button"
                                           className="fs-tb-picker__item"
                                           title={`Prints ${token.label.toLowerCase()} on the form ({${token.key}})`}
+                                          draggable
+                                          onDragStart={(event) =>
+                                            setDragData(
+                                              event.dataTransfer,
+                                              DRAG_TYPE_NEW,
+                                              `contentBlock|${clientDataPreset(
+                                                token.key,
+                                                token.label
+                                              )}`
+                                            )
+                                          }
+                                          onDragEnd={(event) => {
+                                            // dropped somewhere: the picker
+                                            // closes as after a click
+                                            if (
+                                              event.dataTransfer.dropEffect !==
+                                              "none"
+                                            ) {
+                                              setClientDataPickerOpen(false);
+                                            }
+                                          }}
                                           onClick={() => {
                                             addComponent(
                                               "contentBlock",
@@ -21546,6 +22296,7 @@ function FormStudioBuilderMain(
                     onPreviewMoveSection: reorderSectionByPreviewKey,
                     onPreviewDropField: addComponentInSection,
                     onPreviewDropSystemTemplate: addSystemTemplateInSection,
+                    onPreviewDropTokenField: addTokenFieldInSection,
                     onPreviewGapDrop: handlePreviewGapDrop,
                     onPreviewMoveComponent: moveComponentToSection,
                     onPreviewSelectKey,

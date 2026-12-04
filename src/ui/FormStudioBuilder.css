@@ -6460,3 +6460,117 @@ textarea.fs-turn__input { min-height: 60px; resize: vertical; }
   white-space: nowrap;
   text-overflow: ellipsis;
 }
+
+/* ============================================================
+   0.19.0 (OLA-2116 Document Feedback)
+   ============================================================ */
+
+/* 1c: Indent and Line spacing in the text toolbar. The group sits right
+   after the alignment group: one divider between them, not two. */
+.rjsf-builder__rich-group + .rjsf-builder__rich-group {
+  border-left: 0;
+  margin-left: -2px;
+}
+
+.rjsf-builder__rich-menu--spacing {
+  min-width: 150px;
+}
+
+/* 1g: the field's own Position on a single Checkbox. "In front of field"
+   puts the checkbox text in the label column (the form's Label width) and
+   the box where the other answers start. Only the field's own setting does
+   this: with Position "Default" a checkbox looks as before in both form
+   layouts. A cell narrower than 350px (the limit the other fields use)
+   keeps box + text; a Modern (card) checkbox keeps its card; a hidden label
+   leaves only the box. */
+@container fs-field (min-width: 350px) {
+  .rjsf-builder .form-group.rjsf-field-boolean.rjsf-builder__field-label-inline:not(.rjsf-builder__field-label-hidden):not(.rjsf-builder__field--opt-modern) > .checkbox > label {
+    display: grid !important;
+    grid-template-columns: minmax(140px, var(--rb-label-col, 220px)) minmax(0, 1fr);
+    column-gap: 10px;
+    align-items: center;
+    width: 100%;
+    padding-left: 0 !important;
+  }
+
+  .rjsf-builder .form-group.rjsf-field-boolean.rjsf-builder__field-label-inline:not(.rjsf-builder__field-label-hidden):not(.rjsf-builder__field--opt-modern) > .checkbox > label > span {
+    grid-column: 1;
+    grid-row: 1;
+    min-width: 0;
+  }
+
+  .rjsf-builder .form-group.rjsf-field-boolean.rjsf-builder__field-label-inline:not(.rjsf-builder__field-label-hidden):not(.rjsf-builder__field--opt-modern) > .checkbox > label > input[type="checkbox"] {
+    grid-column: 2;
+    grid-row: 1;
+    justify-self: start;
+  }
+}
+
+/* 1g: Radio buttons, Yes / No and multi-choice checkboxes with the field's
+   own Position "In front of field" keep the label beside the options down to
+   a 260px cell (a half-width field in the designer), instead of stacking
+   below 350px like a text box: the options wrap inside their column. Same
+   eligibility chain as the inline-label rules above, narrowed to choice
+   fields; Position "Default" is not touched. */
+@container fs-field (min-width: 260px) and (max-width: 349.98px) {
+  .rjsf-builder__object--labels-inline .form-group.rjsf-field.rjsf-builder__field-label-inline:not(.rjsf-field-boolean):not(.rjsf-field-object):not(.rjsf-builder__field--content-block):not(.rjsf-field-array:not(.rjsf-builder__field--choice-multi)):is(:has(> .field-radio-group), .rjsf-builder__field--choice-multi),
+  .rjsf-builder__object:not(.rjsf-builder__object--labels-inline) .form-group.rjsf-field.rjsf-builder__field-label-inline:not(.rjsf-field-boolean):not(.rjsf-field-object):not(.rjsf-builder__field--content-block):not(.rjsf-field-array:not(.rjsf-builder__field--choice-multi)):is(:has(> .field-radio-group), .rjsf-builder__field--choice-multi) {
+    grid-template-columns: minmax(100px, var(--rb-label-col, 220px)) minmax(120px, 1fr);
+  }
+
+  .rjsf-builder__object--labels-inline .form-group.rjsf-field.rjsf-builder__field-label-inline:not(.rjsf-field-boolean):not(.rjsf-field-object):not(.rjsf-builder__field--content-block):not(.rjsf-field-array:not(.rjsf-builder__field--choice-multi)):is(:has(> .field-radio-group), .rjsf-builder__field--choice-multi) > :not(label):not(.control-label),
+  .rjsf-builder__object:not(.rjsf-builder__object--labels-inline) .form-group.rjsf-field.rjsf-builder__field-label-inline:not(.rjsf-field-boolean):not(.rjsf-field-object):not(.rjsf-builder__field--content-block):not(.rjsf-field-array:not(.rjsf-builder__field--choice-multi)):is(:has(> .field-radio-group), .rjsf-builder__field--choice-multi) > :not(label):not(.control-label) {
+    grid-column: 2;
+  }
+}
+
+/* 1g (in-app test): beside its options, a choice question's label lines up
+   with the first option's line at every width (it was centred on the whole
+   option block, 10-100px low once the options wrapped or stacked). Both
+   inline layouts: the form's "Label layout: inline" (Position Default) and
+   the field's own "In front of field". Standard radios / checkboxes: the
+   label starts at the top of the options. Modern pills: label and pills
+   share their first text baseline (the pill's padding sits above it). */
+.rjsf-builder__object--labels-inline .form-group.rjsf-field:not(.rjsf-field-boolean):not(.rjsf-field-object):not(.rjsf-builder__field--content-block):not(.rjsf-field-array:not(.rjsf-builder__field--choice-multi)):is(:has(> .field-radio-group), .rjsf-builder__field--choice-multi):not(.rjsf-builder__field--opt-modern) > label,
+.rjsf-builder__object--labels-inline .form-group.rjsf-field:not(.rjsf-field-boolean):not(.rjsf-field-object):not(.rjsf-builder__field--content-block):not(.rjsf-field-array:not(.rjsf-builder__field--choice-multi)):is(:has(> .field-radio-group), .rjsf-builder__field--choice-multi):not(.rjsf-builder__field--opt-modern) > .control-label,
+.rjsf-builder__object:not(.rjsf-builder__object--labels-inline) .form-group.rjsf-field.rjsf-builder__field-label-inline:not(.rjsf-field-boolean):not(.rjsf-field-object):not(.rjsf-builder__field--content-block):not(.rjsf-field-array:not(.rjsf-builder__field--choice-multi)):is(:has(> .field-radio-group), .rjsf-builder__field--choice-multi):not(.rjsf-builder__field--opt-modern) > label,
+.rjsf-builder__object:not(.rjsf-builder__object--labels-inline) .form-group.rjsf-field.rjsf-builder__field-label-inline:not(.rjsf-field-boolean):not(.rjsf-field-object):not(.rjsf-builder__field--content-block):not(.rjsf-field-array:not(.rjsf-builder__field--choice-multi)):is(:has(> .field-radio-group), .rjsf-builder__field--choice-multi):not(.rjsf-builder__field--opt-modern) > .control-label {
+  align-self: start;
+}
+
+.rjsf-builder__object--labels-inline .form-group.rjsf-field:not(.rjsf-field-boolean):not(.rjsf-field-object):not(.rjsf-builder__field--content-block):not(.rjsf-field-array:not(.rjsf-builder__field--choice-multi)):is(:has(> .field-radio-group), .rjsf-builder__field--choice-multi).rjsf-builder__field--opt-modern > label,
+.rjsf-builder__object--labels-inline .form-group.rjsf-field:not(.rjsf-field-boolean):not(.rjsf-field-object):not(.rjsf-builder__field--content-block):not(.rjsf-field-array:not(.rjsf-builder__field--choice-multi)):is(:has(> .field-radio-group), .rjsf-builder__field--choice-multi).rjsf-builder__field--opt-modern > .control-label,
+.rjsf-builder__object--labels-inline .form-group.rjsf-field:not(.rjsf-field-boolean):not(.rjsf-field-object):not(.rjsf-builder__field--content-block):not(.rjsf-field-array:not(.rjsf-builder__field--choice-multi)):is(:has(> .field-radio-group), .rjsf-builder__field--choice-multi).rjsf-builder__field--opt-modern > .field-radio-group,
+.rjsf-builder__object--labels-inline .form-group.rjsf-field:not(.rjsf-field-boolean):not(.rjsf-field-object):not(.rjsf-builder__field--content-block):not(.rjsf-field-array:not(.rjsf-builder__field--choice-multi)):is(:has(> .field-radio-group), .rjsf-builder__field--choice-multi).rjsf-builder__field--opt-modern > .checkboxes,
+.rjsf-builder__object:not(.rjsf-builder__object--labels-inline) .form-group.rjsf-field.rjsf-builder__field-label-inline:not(.rjsf-field-boolean):not(.rjsf-field-object):not(.rjsf-builder__field--content-block):not(.rjsf-field-array:not(.rjsf-builder__field--choice-multi)):is(:has(> .field-radio-group), .rjsf-builder__field--choice-multi).rjsf-builder__field--opt-modern > label,
+.rjsf-builder__object:not(.rjsf-builder__object--labels-inline) .form-group.rjsf-field.rjsf-builder__field-label-inline:not(.rjsf-field-boolean):not(.rjsf-field-object):not(.rjsf-builder__field--content-block):not(.rjsf-field-array:not(.rjsf-builder__field--choice-multi)):is(:has(> .field-radio-group), .rjsf-builder__field--choice-multi).rjsf-builder__field--opt-modern > .control-label,
+.rjsf-builder__object:not(.rjsf-builder__object--labels-inline) .form-group.rjsf-field.rjsf-builder__field-label-inline:not(.rjsf-field-boolean):not(.rjsf-field-object):not(.rjsf-builder__field--content-block):not(.rjsf-field-array:not(.rjsf-builder__field--choice-multi)):is(:has(> .field-radio-group), .rjsf-builder__field--choice-multi).rjsf-builder__field--opt-modern > .field-radio-group,
+.rjsf-builder__object:not(.rjsf-builder__object--labels-inline) .form-group.rjsf-field.rjsf-builder__field-label-inline:not(.rjsf-field-boolean):not(.rjsf-field-object):not(.rjsf-builder__field--content-block):not(.rjsf-field-array:not(.rjsf-builder__field--choice-multi)):is(:has(> .field-radio-group), .rjsf-builder__field--choice-multi).rjsf-builder__field--opt-modern > .checkboxes {
+  align-self: first baseline;
+}
+
+/* Modern multi-choice pills: the hidden checkbox stays out of the flow. Atlas
+   forces position: relative !important on checkboxes, which kept the 1px
+   input on a line of its own at the top of every pill (an empty line above
+   the text). Same fix as the Modern radios' input above. */
+.rjsf-builder .form-group.rjsf-builder__field--opt-modern.rjsf-builder__field--choice-multi .checkboxes input[type="checkbox"] {
+  position: absolute !important;
+}
+
+/* 1a: the form title the document prints, on top of the designer's
+   printed-output previews (Document Output tab, Preview as Printed output).
+   The Mendix page hides [data-fs-print-title] when the form's "Form title
+   on the document" is off. */
+.rjsf-builder .rjsf-builder__print-title,
+.rjsf-builder .rjsf-builder__document-preview-body h2.rjsf-builder__print-title {
+  margin: 0 0 8px;
+  padding: 0 0 4px;
+  font-size: 18px;
+  font-weight: 600;
+  line-height: 1.3;
+  letter-spacing: normal;
+  text-transform: none;
+  color: inherit;
+  border-bottom: 1px solid #d0d5dd;
+  break-after: avoid;
+}
