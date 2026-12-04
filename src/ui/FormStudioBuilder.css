@@ -6574,3 +6574,103 @@ textarea.fs-turn__input { min-height: 60px; resize: vertical; }
   border-bottom: 1px solid #d0d5dd;
   break-after: avoid;
 }
+
+/* ============================================================
+   0.20.0 Options layout (Radio buttons with one or several answers, Yes /
+   No). Only fields with a stored optionLayout get these classes; "Default"
+   renders exactly as before. !important on the container's display and the
+   items' spacing: the inline-label flow, the Modern pill rules and the
+   legacy bundle (later in widgets.css) all set them.
+   ============================================================ */
+
+/* Stacked: one option per line, whatever the label position. */
+.rjsf-builder .form-group.rjsf-builder__field--opts-stacked > .field-radio-group,
+.rjsf-builder .form-group.rjsf-builder__field--opts-stacked > .checkboxes {
+  display: grid !important;
+  grid-template-columns: minmax(0, 1fr);
+  justify-items: start;
+  row-gap: 4px;
+}
+
+.rjsf-builder .form-group.rjsf-builder__field--opts-stacked.rjsf-builder__field--opt-modern > .field-radio-group,
+.rjsf-builder .form-group.rjsf-builder__field--opts-stacked.rjsf-builder__field--opt-modern > .checkboxes {
+  justify-items: stretch;
+  row-gap: 8px;
+}
+
+/* Side by side: options in a row that wraps (the inline-label look). */
+.rjsf-builder .form-group.rjsf-builder__field--opts-row > .field-radio-group,
+.rjsf-builder .form-group.rjsf-builder__field--opts-row > .checkboxes {
+  display: flex !important;
+  flex-direction: row !important;
+  flex-wrap: wrap !important;
+  align-items: center;
+  column-gap: 16px;
+  row-gap: 4px;
+}
+
+.rjsf-builder .form-group.rjsf-builder__field--opts-row.rjsf-builder__field--opt-modern > .field-radio-group,
+.rjsf-builder .form-group.rjsf-builder__field--opts-row.rjsf-builder__field--opt-modern > .checkboxes {
+  align-items: stretch;
+  gap: 8px;
+}
+
+.rjsf-builder .form-group.rjsf-builder__field--opts-stacked > .field-radio-group > .radio,
+.rjsf-builder .form-group.rjsf-builder__field--opts-stacked > .checkboxes > .checkbox,
+.rjsf-builder .form-group.rjsf-builder__field--opts-row > .field-radio-group > .radio,
+.rjsf-builder .form-group.rjsf-builder__field--opts-row > .checkboxes > .checkbox {
+  margin: 0 !important;
+}
+
+/* 2 / 3 / 4 columns: a grid filled down each column, then the next (the
+   order the CARITAS paper forms read). The widget measures the options box
+   and sets --fs-opt-cols (the chosen count while every column gets 140px:
+   4 -> 3 -> 2 -> 1 on a half-width field, with a label in front, on a phone)
+   and places each option (balanced: the first columns take one more). The
+   field wrapper carries the chosen count and ceil(options / columns) rows as
+   the first-paint fallback, filled by grid-auto-flow: column. A long option
+   makes its row taller. */
+.rjsf-builder .form-group.rjsf-builder__field--opts-cols > .field-radio-group,
+.rjsf-builder .form-group.rjsf-builder__field--opts-cols > .checkboxes {
+  display: grid !important;
+  grid-auto-flow: column;
+  grid-template-columns: repeat(var(--fs-opt-cols, 1), minmax(0, 1fr));
+  grid-template-rows: repeat(var(--fs-opt-rows, 1), auto);
+  grid-auto-columns: minmax(0, 1fr);
+  column-gap: 16px !important;
+  row-gap: 0 !important;
+  align-items: start !important;
+  justify-items: stretch;
+}
+
+.rjsf-builder .form-group.rjsf-builder__field--opts-cols > .field-radio-group > .radio,
+.rjsf-builder .form-group.rjsf-builder__field--opts-cols > .checkboxes > .checkbox {
+  display: block;
+  margin: 0 !important;
+  padding: 0 0 6px !important;
+  min-width: 0;
+  max-width: none;
+}
+
+.rjsf-builder .form-group.rjsf-builder__field--opts-cols.rjsf-builder__field--opt-modern > .field-radio-group > .radio,
+.rjsf-builder .form-group.rjsf-builder__field--opts-cols.rjsf-builder__field--opt-modern > .checkboxes > .checkbox {
+  padding-bottom: 8px !important;
+}
+
+/* A long option wraps inside its column; its box stays on the first line. */
+.rjsf-builder .form-group.rjsf-builder__field--opts-cols:not(.rjsf-builder__field--opt-modern) > .field-radio-group > .radio > label,
+.rjsf-builder .form-group.rjsf-builder__field--opts-cols:not(.rjsf-builder__field--opt-modern) > .field-radio-group > .radio > label > span,
+.rjsf-builder .form-group.rjsf-builder__field--opts-cols:not(.rjsf-builder__field--opt-modern) > .checkboxes > .checkbox > label,
+.rjsf-builder .form-group.rjsf-builder__field--opts-stacked:not(.rjsf-builder__field--opt-modern) > .field-radio-group > .radio > label,
+.rjsf-builder .form-group.rjsf-builder__field--opts-stacked:not(.rjsf-builder__field--opt-modern) > .field-radio-group > .radio > label > span,
+.rjsf-builder .form-group.rjsf-builder__field--opts-stacked:not(.rjsf-builder__field--opt-modern) > .checkboxes > .checkbox > label {
+  align-items: flex-start;
+}
+
+/* The app theme centres a checkbox on its label (align-self): put it on the
+   first line of a wrapped option instead (16px box, 20px line). */
+.rjsf-builder .form-group.rjsf-builder__field--opts-cols:not(.rjsf-builder__field--opt-modern) > .checkboxes > .checkbox > label > input[type="checkbox"],
+.rjsf-builder .form-group.rjsf-builder__field--opts-stacked:not(.rjsf-builder__field--opt-modern) > .checkboxes > .checkbox > label > input[type="checkbox"] {
+  align-self: flex-start;
+  top: 2px;
+}

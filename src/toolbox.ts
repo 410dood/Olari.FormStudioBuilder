@@ -136,7 +136,7 @@ export const FORM_CONTENT_META: Record<string, ToolMeta> = {
   divider: {
     chip: "LN",
     label: "Line",
-    tooltip: "A line across the form",
+    tooltip: "A line across the template",
     aliases: ["divider", "rule", "formatting"]
   },
   spacer: {
@@ -174,7 +174,7 @@ export const TOOL_GROUPS = {
     aliases: ["questions", "basic", "choice", "special"]
   },
   signs: { label: "Signs", aliases: ["signing", "signature", "signer"] },
-  formContent: { label: "Form content", aliases: ["formatting", "text"] },
+  formContent: { label: "Template content", aliases: ["formatting", "text"] },
   clientData: {
     label: "Client data",
     aliases: ["client", "token", "auto-filled"]

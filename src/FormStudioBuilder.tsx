@@ -17,6 +17,7 @@ import {
   useCallback,
   useEffect,
   useImperativeHandle,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState
@@ -355,6 +356,12 @@ interface FormComponent {
   /** "modern": segmented-button radios / boxed checkboxes. "switch": toggle
    *  rendering for checkbox (absorbs the former "switch" field type). */
   optionStyle?: "modern" | "switch";
+  /** Radio buttons (one or several answers) and Yes / No (0.20.0): how the
+   *  options are laid out. undefined = as before (one per line under a label
+   *  on top, side by side beside an inline label, Modern pills in a row).
+   *  Columns fill top to bottom, then left to right, and drop to fewer
+   *  columns where the field is narrow. */
+  optionLayout?: OptionLayout;
   /** Number fields: how the numeric input renders. undefined = plain input;
    *  "stepper": −/+ counter; "slider": range track (absorbs the former
    *  "slider" field type); "scale": segmented buttons from min..max by step. */
@@ -554,6 +561,203 @@ function resolveOutputPlacement(value: unknown): OutputPlacement | undefined {
     ? (placement as OutputPlacement)
     : undefined;
 }
+type OptionLayout = "stacked" | "row" | "columns2" | "columns3" | "columns4";
+const OPTION_LAYOUTS: Array<{ value: OptionLayout; label: string }> = [
+  { value: "stacked", label: "Stacked (one per line)" },
+  { value: "row", label: "Side by side" },
+  { value: "columns2", label: "2 columns" },
+  { value: "columns3", label: "3 columns" },
+  { value: "columns4", label: "4 columns" }
+];
+function resolveOptionLayout(value: unknown): OptionLayout | undefined {
+  const layout = clean(value);
+  return OPTION_LAYOUTS.some((item) => item.value === layout)
+    ? (layout as OptionLayout)
+    : undefined;
+}
+/** Field types whose options are radios or checkboxes on the form (a
+ *  Dropdown, with one or several answers, is a list box instead). */
+function supportsOptionLayout(type: string): boolean {
+  return type === "radio" || type === "yesno";
+}
+/** Options layout "2 / 3 / 4 columns" (0.20.0). The options are a grid that
+ *  fills down each column, then the next. The widget measures each options
+ *  box (with the label in front it is what is left of the row, a width CSS
+ *  cannot query) and uses the chosen number of columns while each column
+ *  gets at least 140px (4 -> 3 -> 2 -> 1 as the box narrows). The options
+ *  are dealt out like balanced newspaper columns: the first columns take one
+ *  option more than the rest, so every column has options when there are at
+ *  least as many options as columns, and a long option only makes its own
+ *  row taller. */
+const OPTION_COLUMN_MIN_PX = 140;
+const OPTION_COLUMN_GAP_PX = 16;
+const OPTION_COLUMNS_SELECTOR =
+  ".rjsf-builder__field--opts-cols > .field-radio-group, .rjsf-builder__field--opts-cols > .checkboxes";
+/** The first paint, before the widget has measured: the chosen columns with
+ *  ceil(options / columns) rows (CSS fallback on the field wrapper). */
+function optionColumnsUiStyle(component: FormComponent): JsonObject | undefined {
+  const layout = supportsOptionLayout(component.type)
+    ? component.optionLayout
+    : undefined;
+  if (!layout || layout.indexOf("columns") !== 0) {
+    return undefined;
+  }
+  const chosen = Number(layout.slice("columns".length)) || 1;
+  const count =
+    component.type === "yesno" ? 2 : Math.max(1, (component.options || []).length);
+  return {
+    "--fs-opt-cols": String(chosen),
+    "--fs-opt-rows": String(Math.ceil(count / chosen))
+  };
+}
+function clearOptionColumns(group: HTMLElement): void {
+  group.style.removeProperty("--fs-opt-cols");
+  group.style.removeProperty("--fs-opt-rows");
+  Array.from(group.children).forEach((item) => {
+    const style = (item as HTMLElement).style;
+    style.removeProperty("grid-column");
+    style.removeProperty("grid-row");
+  });
+}
+function layOutOptionColumns(group: HTMLElement): void {
+  const items = Array.from(group.children) as HTMLElement[];
+  const width = group.clientWidth;
+  if (!items.length || !width) {
+    return;
+  }
+  const match = /rjsf-builder__field--opts-cols-(\d)/.exec(
+    group.parentElement?.className || ""
+  );
+  const chosen = match ? Number(match[1]) : 1;
+  const fit = Math.floor(
+    (width + OPTION_COLUMN_GAP_PX) / (OPTION_COLUMN_MIN_PX + OPTION_COLUMN_GAP_PX)
+  );
+  const columns = clamp(Math.min(chosen, fit), 1, chosen);
+  const used = Math.min(columns, items.length);
+  const perColumn = Math.floor(items.length / used);
+  const longer = items.length % used;
+  // write only what changed: an unchanged layout touches nothing
+  const columnsValue = String(columns);
+  const rowsValue = String(perColumn + (longer ? 1 : 0));
+  if (group.style.getPropertyValue("--fs-opt-cols") !== columnsValue) {
+    group.style.setProperty("--fs-opt-cols", columnsValue);
+  }
+  if (group.style.getPropertyValue("--fs-opt-rows") !== rowsValue) {
+    group.style.setProperty("--fs-opt-rows", rowsValue);
+  }
+  items.forEach((item, index) => {
+    const split = longer * (perColumn + 1);
+    const column =
+      index < split
+        ? Math.floor(index / (perColumn + 1))
+        : longer + Math.floor((index - split) / perColumn);
+    const row =
+      index < split ? index % (perColumn + 1) : (index - split) % perColumn;
+    const gridColumn = String(column + 1);
+    const gridRow = String(row + 1);
+    if (item.style.gridColumnStart !== gridColumn) {
+      item.style.gridColumn = gridColumn;
+    }
+    if (item.style.gridRowStart !== gridRow) {
+      item.style.gridRow = gridRow;
+    }
+  });
+}
+/** Keeps every "columns" options box of the widget laid out: new boxes (a
+ *  field added, a section opened, the layout changed) and width changes (a
+ *  resized field or panel, the window, a phone). A box that left the columns
+ *  layout gets its own styles back.
+ *  The layout is measured and applied in the next animation frame, never in
+ *  an observer callback: placing the options changes the box's height, and a
+ *  change made while the browser delivers resize notifications is what logs
+ *  "ResizeObserver loop completed with undelivered notifications". The box
+ *  is the element observed because its width (with the label in front: what
+ *  is left of the row, which Label width also changes) decides the columns;
+ *  only a change of that width schedules work, a height change never does. */
+function useOptionColumns(root: HTMLElement | null): void {
+  useLayoutEffect(() => {
+    if (!root || typeof ResizeObserver === "undefined") {
+      return undefined;
+    }
+    const known = new Map<HTMLElement, string>();
+    const widths = new WeakMap<HTMLElement, number>();
+    const pending = new Set<HTMLElement>();
+    let frame = 0;
+    const flush = (): void => {
+      frame = 0;
+      const groups = Array.from(pending);
+      pending.clear();
+      groups.forEach((group) => {
+        if (group.isConnected && known.has(group)) {
+          layOutOptionColumns(group);
+        }
+      });
+    };
+    const schedule = (group: HTMLElement): void => {
+      pending.add(group);
+      if (!frame) {
+        frame = window.requestAnimationFrame(flush);
+      }
+    };
+    const resizer = new ResizeObserver((entries) => {
+      entries.forEach((entry) => {
+        const group = entry.target as HTMLElement;
+        const width = Math.round(entry.contentRect.width);
+        if (widths.get(group) !== width) {
+          widths.set(group, width);
+          schedule(group);
+        }
+      });
+    });
+    const scan = (): void => {
+      const current = new Set(
+        Array.from(root.querySelectorAll<HTMLElement>(OPTION_COLUMNS_SELECTOR))
+      );
+      known.forEach((_signature, group) => {
+        if (!current.has(group)) {
+          resizer.unobserve(group);
+          known.delete(group);
+          if (group.isConnected) {
+            clearOptionColumns(group);
+          }
+        }
+      });
+      current.forEach((group) => {
+        const signature = `${group.parentElement?.className || ""}|${
+          group.children.length
+        }`;
+        if (!known.has(group)) {
+          known.set(group, signature);
+          resizer.observe(group);
+          schedule(group);
+        } else if (known.get(group) !== signature) {
+          known.set(group, signature);
+          schedule(group);
+        }
+      });
+    };
+    scan();
+    // A new box paints once with the CSS fallback (the chosen columns,
+    // filled down), then gets its measured layout in the next frame.
+    const mutations = new MutationObserver(scan);
+    mutations.observe(root, {
+      childList: true,
+      subtree: true,
+      attributes: true,
+      attributeFilter: ["class"]
+    });
+    return () => {
+      mutations.disconnect();
+      resizer.disconnect();
+      if (frame) {
+        window.cancelAnimationFrame(frame);
+        frame = 0;
+      }
+      pending.clear();
+    };
+  }, [root]);
+}
+
 type OutputDensity = "compact" | "standard" | "spacious";
 type OutputSpace = "small" | "large";
 const DEFAULT_BUILDER_OPTIONS: BuilderOptions = {
@@ -3607,7 +3811,7 @@ function resolveDocumentOutputHtml(
             return drop(
               unansweredOverride
                 ? "unanswered (field setting)"
-                : "unanswered (form setting)"
+                : "unanswered (template setting)"
             );
           }
           if (structured != null) {
@@ -5936,6 +6140,19 @@ function buildFieldClassNames(
   if (component.type === "checkbox" && component.optionStyle === "switch") {
     classes.push("rjsf-builder__field--switch");
   }
+  const optionLayout = supportsOptionLayout(component.type)
+    ? component.optionLayout
+    : undefined;
+  if (optionLayout === "stacked") {
+    classes.push("rjsf-builder__field--opts-stacked");
+  } else if (optionLayout === "row") {
+    classes.push("rjsf-builder__field--opts-row");
+  } else if (optionLayout) {
+    classes.push(
+      "rjsf-builder__field--opts-cols",
+      `rjsf-builder__field--opts-cols-${optionLayout.slice("columns".length)}`
+    );
+  }
   if (component.type === "contentBlock") {
     classes.push("rjsf-builder__field--content-block");
   }
@@ -6781,6 +6998,9 @@ function normalizeComponent(item: any, index: number): FormComponent {
         : clean(item?.optionStyle) === "switch" || rawTypeString === "switch"
         ? "switch"
         : undefined,
+    optionLayout: supportsOptionLayout(type)
+      ? resolveOptionLayout(item?.optionLayout)
+      : undefined,
     numberStyle,
     wholeNumber: wholeNumber || undefined,
     textStyle,
@@ -8466,6 +8686,10 @@ function buildUiSchema(
     if (fieldClassNames) {
       fieldUi["ui:classNames"] = fieldClassNames;
     }
+    const optionColumnsStyle = optionColumnsUiStyle(component);
+    if (optionColumnsStyle) {
+      fieldUi["ui:style"] = optionColumnsStyle;
+    }
     if (component.hideLabel) {
       fieldUi["ui:options"] = {
         ...(fieldUi["ui:options"] || {}),
@@ -8565,6 +8789,10 @@ function buildUiSchema(
       const fieldClassNames = buildFieldClassNames(component, lockedIds);
       if (fieldClassNames) {
         fieldUi["ui:classNames"] = fieldClassNames;
+      }
+      const optionColumnsStyle = optionColumnsUiStyle(component);
+      if (optionColumnsStyle) {
+        fieldUi["ui:style"] = optionColumnsStyle;
       }
       if (component.hideLabel) {
         fieldUi["ui:options"] = {
@@ -9576,7 +9804,7 @@ function ContentBlockWidget(props: any): ReactElement {
           variant="inline"
           value={contentText}
           ariaLabel="Text block text"
-          placeholder="Write the text shown on the form. Use H / h for a header or subheader, or format selected text."
+          placeholder="Write the text shown on the template. Use H / h for a header or subheader, or format selected text."
           autoFocus
           caretPoint={inlineText.caretPoint}
           surfaceClassName={`rjsf-builder__content-block${styleClass}`}
@@ -9604,7 +9832,7 @@ function ContentBlockWidget(props: any): ReactElement {
           }
         />
         <div className="rjsf-builder__rich-inline-hint">
-          Editing on the form. The toolbar stays here while you scroll. Esc or
+          Editing on the template. The toolbar stays here while you scroll. Esc or
           Done to finish.
         </div>
       </div>
@@ -11647,7 +11875,7 @@ function ObjectTemplate(props: any): ReactElement {
                 <button
                   type="button"
                   className="rjsf-builder__col-action rjsf-builder__col-action--text"
-                  title="Edit the text right here on the form (or double-click it)"
+                  title="Edit the text right here on the template (or double-click it)"
                   onMouseDown={(event) => event.stopPropagation()}
                   onClick={(event) => {
                     event.stopPropagation();
@@ -11672,7 +11900,7 @@ function ObjectTemplate(props: any): ReactElement {
               <button
                 type="button"
                 className="rjsf-builder__col-action"
-                title="Copy field (Ctrl+C) — paste into this or another form with Ctrl+V"
+                title="Copy field (Ctrl+C) — paste into this or another template with Ctrl+V"
                 onMouseDown={(event) => event.stopPropagation()}
                 onClick={(event) => {
                   event.stopPropagation();
@@ -15526,7 +15754,7 @@ function computeDesignerInsights(
         add(
           component,
           "missingRuleSource",
-          `Visibility rule points at "${whenKey}", which is not on this form.`
+          `Visibility rule points at "${whenKey}", which is not on this template.`
         );
         return;
       }
@@ -15770,6 +15998,7 @@ function FormStudioBuilderMain(
   // observe null forever. The state ref re-runs the effect when the real
   // root finally mounts.
   const [rootNode, setRootNode] = useState<HTMLDivElement | null>(null);
+  useOptionColumns(rootNode);
   const [builderWidth, setBuilderWidth] = useState<number>(0);
   useEffect(() => {
     if (!rootNode || typeof ResizeObserver === "undefined") {
@@ -16929,10 +17158,10 @@ function FormStudioBuilderMain(
   }, [selectedComponent]);
   const formTokenOptions = useMemo(() => {
     const options: TokenPickerOption[] = [
-      { key: "formtitle", label: "Form title" },
-      { key: "form_title", label: "Form title" },
-      { key: "formdescription", label: "Form description" },
-      { key: "form_description", label: "Form description" }
+      { key: "formtitle", label: "Template title" },
+      { key: "form_title", label: "Template title" },
+      { key: "formdescription", label: "Template description" },
+      { key: "form_description", label: "Template description" }
     ];
     definition.components.forEach((component) => {
       if (
@@ -17354,7 +17583,7 @@ function FormStudioBuilderMain(
           <div className="rjsf-builder__subtitle">Document style</div>
           <div className="rjsf-builder__help">
             How answers print in the preview and the PDF. These apply to the
-            whole form; sentences you wrote yourself are left as written.
+            whole template; sentences you wrote yourself are left as written.
           </div>
           {(
             [
@@ -18790,7 +19019,7 @@ function FormStudioBuilderMain(
         if (existing) {
           setSelectedId(existing.id);
           setMessage(
-            `"${entry.label}" is already on this form (field key "${existing.key}").`
+            `"${entry.label}" is already on this template (field key "${existing.key}").`
           );
           return current;
         }
@@ -18884,7 +19113,7 @@ function FormStudioBuilderMain(
         if (existing) {
           setSelectedId(existing.id);
           setMessage(
-            `"${entry.label}" is already on this form (field key "${existing.key}").`
+            `"${entry.label}" is already on this template (field key "${existing.key}").`
           );
           return current;
         }
@@ -20906,7 +21135,7 @@ function FormStudioBuilderMain(
   const formDescriptionField = !isViewer ? (
     <label className="rjsf-builder__toolbar-field rjsf-builder__toolbar-field--wide">
       {" "}
-      <span>Form description</span>{" "}
+      <span>Template description</span>{" "}
       <input
         className="rjsf-builder__input"
         value={definition.description || ""}
@@ -20922,7 +21151,7 @@ function FormStudioBuilderMain(
   const formTitleField = (
     <label className="rjsf-builder__toolbar-field">
       {" "}
-      <span>Form title</span>{" "}
+      <span>Template title</span>{" "}
       <input
         className="rjsf-builder__input"
         value={definition.title || ""}
@@ -21183,7 +21412,7 @@ function FormStudioBuilderMain(
                   type="button"
                   className="rjsf-builder__button"
                   data-fs-check-button=""
-                  title="Look for problems in this form. Save is never blocked."
+                  title="Look for problems in this template. Save is never blocked."
                   onClick={onCheckClick}
                 >
                   Check
@@ -21237,7 +21466,8 @@ function FormStudioBuilderMain(
               onClick={isViewer ? onSaveClick : onDesignerSaveClick}
             >
               {" "}
-              {clean(props.saveButtonText) || "Save form"}{" "}
+              {clean(props.saveButtonText) ||
+                (isViewer ? "Save form" : "Save template")}{" "}
             </button>{" "}
             {!isViewer && props.designerHeaderWidget ? (
               <div className="rjsf-builder__toolbar-slot rjsf-builder__toolbar-slot--designer">
@@ -21362,10 +21592,10 @@ function FormStudioBuilderMain(
               aria-expanded={formSettingsOpen}
               aria-haspopup="true"
               data-fs-form-settings=""
-              title="Form title and description, label layout, fill mode, snapping"
+              title="Template title and description, label layout, fill mode, snapping"
               onClick={() => setFormSettingsOpen((current) => !current)}
             >
-              Form settings ▾
+              Template settings ▾
             </button>
             {formSettingsOpen ? (
               <div className="rjsf-builder__toolbar-settings-pop">
@@ -21680,7 +21910,7 @@ function FormStudioBuilderMain(
           {" "}
           <section className="rjsf-builder__panel">
             {" "}
-            <div className="rjsf-builder__title">Form definition JSON</div>{" "}
+            <div className="rjsf-builder__title">Template definition JSON</div>{" "}
             <textarea
               className="rjsf-builder__input rjsf-builder__json-textarea"
               value={jsonDefinitionDraft}
@@ -21907,7 +22137,7 @@ function FormStudioBuilderMain(
                           )}
                           {formSigners.length === 0 ? (
                             <div className="rjsf-builder__help">
-                              This form has no signers yet. Add one in the
+                              This template has no signers yet. Add one in the
                               Signers card to place initials, a date signed or
                               a printed name.
                             </div>
@@ -22138,7 +22368,7 @@ function FormStudioBuilderMain(
                               chip: "SH",
                               label: item.label,
                               tooltip: item.canonical
-                                ? `Canonical shared field (${item.tokenKey}) - any form carrying it can update the shared value.`
+                                ? `Canonical shared field (${item.tokenKey}) - any template carrying it can update the shared value.`
                                 : `Reads from "${item.sourceCode || "shared registry"}" (${item.tokenKey}) - values typed on other forms do not update it.`,
                               dragType: DRAG_TYPE_SHARED,
                               dragValue: item.tokenKey,
@@ -22484,7 +22714,7 @@ function FormStudioBuilderMain(
                       </ul>
                     ) : (
                       <div className="rjsf-builder__empty">
-                        No visibility rules on this form.
+                        No visibility rules on this template.
                       </div>
                     )}
                   </div>
@@ -22525,7 +22755,7 @@ function FormStudioBuilderMain(
                       </ul>
                     ) : (
                       <div className="rjsf-builder__empty">
-                        No problems. This form is ready to save.
+                        No problems. This template is ready to save.
                       </div>
                     )}
                   </div>
@@ -22733,7 +22963,7 @@ function FormStudioBuilderMain(
                                   {" "}
                                   <option value="default">
                                     {" "}
-                                    Default (use form label layout){" "}
+                                    Default (use template label layout){" "}
                                   </option>{" "}
                                   <option value="block">
                                     Above field
@@ -22791,6 +23021,58 @@ function FormStudioBuilderMain(
                                   ) : null}{" "}
                                 </select>{" "}
                               </label>
+                            ) : null}{" "}
+                            {supportsOptionLayout(selectedComponent.type) ? (
+                              <Fragment>
+                                <label className="rjsf-builder__field">
+                                  <span>Options layout</span>
+                                  <select
+                                    className="rjsf-builder__select"
+                                    value={
+                                      selectedComponent.optionLayout ||
+                                      "default"
+                                    }
+                                    onChange={(event) => {
+                                      const nextLayout = resolveOptionLayout(
+                                        event.target.value
+                                      );
+                                      updateDefinition((current) => ({
+                                        ...current,
+                                        components: current.components.map(
+                                          (component) =>
+                                            component.id === selectedComponent.id
+                                              ? {
+                                                  ...component,
+                                                  optionLayout: nextLayout
+                                                }
+                                              : component
+                                        )
+                                      }));
+                                    }}
+                                  >
+                                    <option value="default">
+                                      Default (follows the label position)
+                                    </option>
+                                    {OPTION_LAYOUTS.map((item) => (
+                                      <option key={item.value} value={item.value}>
+                                        {item.label}
+                                      </option>
+                                    ))}
+                                  </select>
+                                </label>
+                                {selectedComponent.optionLayout &&
+                                selectedComponent.optionLayout.indexOf(
+                                  "columns"
+                                ) === 0 ? (
+                                  <div className="rjsf-builder__help">
+                                    Options fill each column from top to
+                                    bottom, then the next column. A narrow
+                                    field or a phone shows fewer columns. The
+                                    printed document lists the chosen answers
+                                    only.
+                                  </div>
+                                ) : null}
+                              </Fragment>
                             ) : null}{" "}
                             {selectedComponent.type === "number" ? (
                               <Fragment>
@@ -23199,6 +23481,11 @@ function FormStudioBuilderMain(
                                           ? component.datagridDisplay
                                           : undefined,
                                       multiSelect: nextMultiSelect,
+                                      optionLayout: supportsOptionLayout(
+                                        nextType
+                                      )
+                                        ? component.optionLayout
+                                        : undefined,
                                       dateCapture:
                                         nextType === "date"
                                           ? component.dateCapture
@@ -24120,14 +24407,14 @@ function FormStudioBuilderMain(
                               </div>
                             ) : selectedBlockStyle === "divider" ? (
                               <div className="rjsf-builder__help">
-                                Draws a horizontal rule in the form. No text,
-                                no document output.
+                                Draws a horizontal rule on the template. No
+                                text, no document output.
                               </div>
                             ) : selectedBlockStyle === "spacer" ? (
                               <Fragment>
                                 <div className="rjsf-builder__help">
-                                  Adds vertical space in the form, and the
-                                  same in the preview and PDF.
+                                  Adds vertical space on the template, and
+                                  the same in the preview and PDF.
                                 </div>
                                 <label className="rjsf-builder__field">
                                   <span>Space in the document</span>
@@ -24174,7 +24461,7 @@ function FormStudioBuilderMain(
                               >
                                 {inlineTextId === selectedComponent.id ? (
                                   <div className="rjsf-builder__text-summary-state">
-                                    Editing on the form. Type straight into
+                                    Editing on the template. Type straight into
                                     the text there, at the width it prints.
                                   </div>
                                 ) : richTextExcerpt(
@@ -24213,7 +24500,7 @@ function FormStudioBuilderMain(
                                         startInlineText(selectedComponent.id)
                                       }
                                     >
-                                      Edit on the form
+                                      Edit on the template
                                     </button>
                                   ) : null}
                                   <button
@@ -24233,9 +24520,9 @@ function FormStudioBuilderMain(
                             {!isLayoutBlock ? (
                               <div className="rjsf-builder__help">
                                 {" "}
-                                Static text rendered in the form. Tokens like{" "}
-                                <code>{`{token_key}`}</code> are resolved from
-                                form and client data. This block stores no
+                                Static text shown on the template. Tokens like{" "}
+                                <code>{`{token_key}`}</code> are filled from the
+                                answers and client data. This block stores no
                                 answer.{" "}
                               </div>
                             ) : null}{" "}
@@ -24364,9 +24651,9 @@ function FormStudioBuilderMain(
                               <Fragment>
                                 <span
                                   className="rjsf-builder__override-badge"
-                                  title="This field overrides the form's document settings"
+                                  title="This field overrides the template's document settings"
                                 >
-                                  Differs from form
+                                  Differs from template
                                 </span>
                                 <button
                                   type="button"
@@ -24395,7 +24682,7 @@ function FormStudioBuilderMain(
                                     }))
                                   }
                                 >
-                                  Reset to form settings
+                                  Reset to template settings
                                 </button>
                               </Fragment>
                             ) : null}
@@ -24493,7 +24780,7 @@ function FormStudioBuilderMain(
                                 }}
                               >
                                 <option value="">
-                                  {`Same as form (${
+                                  {`Same as template (${
                                     OUTPUT_LAYOUT_LABELS[
                                       outputStyleOptions.outputLayout
                                     ]
@@ -24548,7 +24835,7 @@ function FormStudioBuilderMain(
                                 }}
                               >
                                 <option value="">
-                                  {`Same as form (${
+                                  {`Same as template (${
                                     OUTPUT_UNANSWERED_LABELS[
                                       outputStyleOptions.outputUnanswered
                                     ]
@@ -25867,7 +26154,7 @@ function FormStudioBuilderMain(
                                   <label
                                     key={`sum-orphan-${selectedComponent.id}-${key}`}
                                     className="rjsf-builder__toggle rjsf-builder__sum-picker-item rjsf-builder__sum-picker-item--orphan"
-                                    title="This key no longer matches a summable field on the form"
+                                    title="This key no longer matches a summable field on the template"
                                   >
                                     <input
                                       type="checkbox"
@@ -25888,7 +26175,7 @@ function FormStudioBuilderMain(
                                 {!totalSourceCandidates.length &&
                                 !orphanKeys.length ? (
                                   <div className="rjsf-builder__help">
-                                    No summable fields on this form yet.
+                                    No summable fields on this template yet.
                                   </div>
                                 ) : null}
                               </div>
@@ -26227,7 +26514,7 @@ function FormStudioBuilderMain(
                               <option value={selectedComponent.owner}>
                                 {`${signerTitle(
                                   selectedComponent.owner
-                                )} (not a signer of this form)`}
+                                )} (not a signer of this template)`}
                               </option>
                             ) : null}
                           </select>{" "}
@@ -27003,7 +27290,7 @@ function FormStudioBuilderMain(
                       <button
                         type="button"
                         className="rjsf-builder__button"
-                        title="Copy field to clipboard (Ctrl+C) — paste into this or another form"
+                        title="Copy field to clipboard (Ctrl+C) — paste into this or another template"
                         onClick={copySelectedComponent}
                       >
                         {" "}
@@ -27147,7 +27434,7 @@ function FormStudioBuilderMain(
                     <div className="rjsf-builder__title">Edit text</div>
                     <div className="rjsf-builder__help">
                       {[
-                        definition.title || "Untitled form",
+                        definition.title || "Untitled template",
                         textWindowComponent.blockStyle === "heading1"
                           ? "Heading"
                           : textWindowComponent.blockStyle === "heading2"
@@ -27180,7 +27467,7 @@ function FormStudioBuilderMain(
                   variant="window"
                   value={textWindowComponent.contentText || ""}
                   ariaLabel="Text block text"
-                  placeholder="Write the text shown on the form. Use H / h for a header or subheader, or format selected text."
+                  placeholder="Write the text shown on the template. Use H / h for a header or subheader, or format selected text."
                   autoFocus
                   surfaceClassName={`rjsf-builder__content-block${
                     textWindowComponent.blockStyle === "heading1"
@@ -27198,7 +27485,7 @@ function FormStudioBuilderMain(
                   }}
                 />
                 <div className="rjsf-builder__modal-foot">
-                  Changes show on the form as you type. Esc closes and keeps
+                  Changes show on the template as you type. Esc closes and keeps
                   them; Cancel puts the text back as it was.
                 </div>
               </div>

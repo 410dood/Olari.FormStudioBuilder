@@ -2151,7 +2151,7 @@ export function placingCountText(
   if (placingFor) {
     return (
       describeSignerPlaces(placingFor, components) ||
-      "Nothing on the form yet. Prints with the signatures at the end."
+      "Nothing on the template yet. Prints with the signatures at the end."
     );
   }
   const free = components.filter(
@@ -2187,7 +2187,7 @@ export function newPlaceProps(
 
 const PART_HELP: Record<SignPart, string> = {
   signature:
-    "The signature shows here once the signer signs. A signer without a signature place on any form signs with the signatures at the end.",
+    "The signature shows here once the signer signs. A signer without a signature place on any template signs with the signatures at the end.",
   initials: "The signer taps here to initial during their turn.",
   date: "Fills itself with the date the signer signs.",
   name: "Fills itself with the signer's name when they sign.",
@@ -2271,7 +2271,7 @@ export function SigningPropertiesPanel(props: {
           {signer && !known ? (
             <option value={signer}>{`${signerTitle(
               signer
-            )} (not a signer of this form)`}</option>
+            )} (not a signer of this template)`}</option>
           ) : null}
           {part === "signature" ? (
             <option value="">Anyone, not tracked</option>
@@ -2324,7 +2324,7 @@ export function SigningPropertiesPanel(props: {
       </div>
       {signers && signers.length === 0 ? (
         <div className="rjsf-builder__help">
-          This form has no signers yet. Add one in the Signers card above the
+          This template has no signers yet. Add one in the Signers card above the
           designer.
         </div>
       ) : null}
@@ -2362,7 +2362,7 @@ export function checkSigning(
       if (component.owner && !known.has(component.owner)) {
         issues.push({
           componentId: component.id,
-          text: "This question is filled in by a signer this form no longer has. Choose who fills it in again under Filled in by."
+          text: "This question is filled in by a signer this template no longer has. Choose who fills it in again under Filled in by."
         });
       }
     }
@@ -2375,8 +2375,8 @@ export function checkSigning(
         issues.push({
           componentId: "",
           text: mine.length
-            ? `${signer.title} has places on the form but no signature. The signature will print with the signatures at the end.`
-            : `${signer.title} has no place on the form. The signature will print with the signatures at the end.`
+            ? `${signer.title} has places on the template but no signature. The signature will print with the signatures at the end.`
+            : `${signer.title} has no place on the template. The signature will print with the signatures at the end.`
         });
       }
     }
@@ -2386,7 +2386,7 @@ export function checkSigning(
           componentId: place.id,
           text: `This ${PART_LABEL[
             normalizeSignPart(place.signPart) || "signature"
-          ].toLowerCase()} belongs to a signer this form no longer has. Give it to another signer or remove it.`
+          ].toLowerCase()} belongs to a signer this template no longer has. Give it to another signer or remove it.`
         });
       }
     }
