@@ -5820,6 +5820,28 @@ details.rjsf-builder__group[open] .rjsf-builder__group-chev { transform: rotate(
   .fs-place__turn[data-turn="current"] { animation: none; }
 }
 
+/* 0.23.0: a place and what the designer put beside it in the same row print
+   side by side (resolveDocumentOutputHtml > joinOutputSignRows). Each cell
+   grows by its designer width (inline flex-grow); a place never grows past
+   its own box, so the text beside initials starts right after the box, also
+   on a phone. */
+.fsdoc .fsdoc-signrow {
+  display: flex;
+  align-items: flex-start;
+  gap: 4px 14px;
+  break-inside: avoid;
+  page-break-inside: avoid;
+}
+.fsdoc .fsdoc-signrow__cell { flex: 1 1 0; min-width: 0; }
+.fsdoc .fsdoc-signrow__cell--place { max-width: 340px; }
+.fsdoc .fsdoc-signrow__cell--initials { min-width: 64px; max-width: 120px; }
+/* the statement starts on the middle of the initials box, as on paper */
+.fsdoc .fsdoc-signrow--initials > .fsdoc-signrow__cell:not(.fsdoc-signrow__cell--place) { padding-top: 16px; }
+/* a phone keeps initials beside their text; a signature line or a typed
+   line needs the width, so its row stacks */
+.rjsf-builder--phone .fsdoc .fsdoc-signrow:not(.fsdoc-signrow--initials) { flex-wrap: wrap; }
+.rjsf-builder--phone .fsdoc .fsdoc-signrow:not(.fsdoc-signrow--initials) > .fsdoc-signrow__cell { flex-basis: 100%; }
+
 /* Simple signing style: the place is an ordinary answer box */
 .fs-place-paper { display: flex; flex-direction: column; gap: 3px; }
 
@@ -5949,6 +5971,33 @@ details.rjsf-builder__group[open] .rjsf-builder__group-chev { transform: rotate(
 .fs-turn__padnote { margin: 8px 0 0; padding: 8px 12px; border-radius: 6px; font-size: 13px; line-height: 1.45; color: #1f2430; background: #eef3ff; border: 1px solid #c9d6f7; }
 .fs-turn__foot { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 8px; }
 .fs-turn__foot .fs-turn__text { margin-right: auto; }
+/* ============ 0.21.0: the signer's own turn starts in the document ============
+   No "Ready to sign?" bar: the places are live at once. The bar's instruction
+   is dark and semi-bold so it is seen (stand-up 12/4). */
+.fs-turn__bar--direct .fs-turn__hint { color: #1c2230; font-weight: 600; }
+.fs-turn__bar--direct .fs-turn__hint.is-warning { color: #b42318; }
+.fs-turn__btn--quiet { border-color: transparent; background: none; color: #2f5fd0; font-weight: 600; padding-left: 8px; padding-right: 8px; }
+/* the drawing of this sitting, shown again for the one signature of a document */
+.fs-turn__kept { margin: 14px 0; }
+.fs-turn__kept-ink {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 120px;
+  padding: 12px;
+  border: 1px solid #c0c3cc;
+  border-radius: 6px;
+  background: #fff;
+}
+.fs-turn__kept-ink img { max-width: 100%; max-height: 140px; }
+/* a question the signer answers during their turn: typed in the document,
+   in place of the printed answer */
+/* !important: the phone and stacked layouts set the answer's display with longer selectors */
+[data-fs-turn-inline] > .fsdoc-value { display: none !important; }
+.fs-turn__inline { display: block; min-width: 0; margin: 2px 0 6px; font-weight: 400; }
+.fs-turn__inline-field { display: block; }
+.fs-turn__inline .fs-turn__input { font-size: 16px; }
+.fsdoc-row[data-fs-turn-inline] { align-items: start; }
 /* keep the last lines of the page above the bar */
 body.fs-turn-on { padding-bottom: 88px; }
 @media print {

@@ -26,6 +26,7 @@
  */
 import {
   type PointerEvent as ReactPointerEvent,
+  Fragment,
   ReactElement,
   createContext,
   createElement,
@@ -64,6 +65,8 @@ export interface LineState {
   /** true when the line may be signed now (its step is open) */
   turn: boolean;
   places: Record<string, string>;
+  /** what the signer agrees to, shown when they sign ("" = none) */
+  statement: string;
 }
 
 /** The signing properties of a component, as the place renderer needs them. */
@@ -77,6 +80,9 @@ export interface PlaceSpec {
 }
 
 const SIGNER_KEY = /^sigline\.(client|staff|other)(?:\.\d+)?$/;
+/** A signer of the document type that has no box on a template: its signature
+ *  prints at the end ("sigline.page.1"). Its kind comes with the state. */
+const PAGE_LINE_KEY = /^sigline\.page\.\d+$/;
 export const SIGN_PARTS: SignPart[] = [
   "signature",
   "initials",
@@ -153,7 +159,14 @@ export function parseLineStates(raw: unknown): LineState[] {
     }
     const record = item as Record<string, unknown>;
     const key = typeof record.key === "string" ? record.key : "";
-    const kind = signerKindOfKey(key);
+    const statedKind =
+      typeof record.kind === "string" ? record.kind.trim().toLowerCase() : "";
+    const kind =
+      signerKindOfKey(key) ||
+      (PAGE_LINE_KEY.test(key) &&
+      (statedKind === "client" || statedKind === "staff" || statedKind === "other")
+        ? (statedKind as SignerKind)
+        : null);
     if (!kind) {
       continue;
     }
@@ -181,7 +194,9 @@ export function parseLineStates(raw: unknown): LineState[] {
       step: Number(record.step) || 1,
       status: typeof record.status === "string" ? record.status : "open",
       turn: record.turn === true || record.turn === "true",
-      places
+      places,
+      statement:
+        typeof record.statement === "string" ? record.statement.trim() : ""
     });
   }
   return lines;
@@ -1208,7 +1223,25 @@ interface InkMemory {
   initials: string;
   at: number;
 }
-let inkMemory: InkMemory | null = null;
+/* 0.22.0: the drawing lives on window, where the fixed layout (PDF) form widget
+   reads and writes it too, so a hand-over with both kinds of document asks for
+   one drawing. */
+const INK_STORE = "__olariTurnInk";
+function readInkStore(): InkMemory | null {
+  if (typeof window === "undefined") {
+    return null;
+  }
+  return (
+    (window as unknown as Record<string, InkMemory | null | undefined>)[
+      INK_STORE
+    ] || null
+  );
+}
+function writeInkStore(value: InkMemory | null): void {
+  if (typeof window !== "undefined") {
+    (window as unknown as Record<string, unknown>)[INK_STORE] = value;
+  }
+}
 function inkOwnerOf(tokens: Record<string, string>, line: LineState): string {
   if (line.kind !== "client") {
     return "";
@@ -1222,32 +1255,51 @@ function inkOwnerOf(tokens: Record<string, string>, line: LineState): string {
   return id ? `client|${id}` : "";
 }
 function recallInk(who: string): InkMemory | null {
-  if (!who || !inkMemory || inkMemory.who !== who) {
+  const kept = readInkStore();
+  if (!who || !kept || kept.who !== who || !kept.signature) {
     return null;
   }
-  if (Date.now() - inkMemory.at > INK_MEMORY_MS) {
-    inkMemory = null;
+  if (Date.now() - kept.at > INK_MEMORY_MS) {
+    writeInkStore(null);
     return null;
   }
-  return inkMemory;
+  return kept;
 }
 function rememberInk(who: string, signature: string, initials: string): void {
   if (!who || !signature) {
     return;
   }
   const before = recallInk(who);
-  inkMemory = {
+  writeInkStore({
     who,
     signature,
     initials: initials || (before ? before.initials : ""),
     at: Date.now()
-  };
+  });
 }
 if (typeof window !== "undefined") {
   (window as unknown as { olariForgetSignature?: () => void }).olariForgetSignature =
     () => {
-      inkMemory = null;
+      writeInkStore(null);
     };
+}
+
+/* 0.21.0: a page button with class fs-turn-autostart (client signing:
+   Continue) tells the turn the signer is done reading. A signer without a
+   place on the document is then asked for the signature at once. */
+const AUTO_START_MS = 30 * 1000;
+let lastAutoStartAt = 0;
+if (typeof document !== "undefined") {
+  document.addEventListener(
+    "click",
+    (event) => {
+      const target = event.target as HTMLElement | null;
+      if (target && target.closest && target.closest(".fs-turn-autostart")) {
+        lastAutoStartAt = Date.now();
+      }
+    },
+    true
+  );
 }
 
 interface TurnAction {
@@ -1315,11 +1367,32 @@ function TurnRunner(props: {
   inkOwner: string;
 }): ReactElement | null {
   const { line, trigger, inkOwner } = props;
+  /* 0.21.0: the signer's own turn (client signing, portal) starts in the
+     document. No "Ready to sign?" bar and no "Start signing": the places are
+     live at once, a tap on one asks for the drawing when there is none yet and
+     fills that place. The staff-started walk (trigger) is as before. */
+  const direct = !trigger;
   const [stops, setStops] = useState<TurnStop[]>(() => scanStops(line.key));
   const stopsRef = useRef(stops);
   stopsRef.current = stops;
   const [phase, setPhase] = useState<"idle" | "draw" | "walk" | "sending">(
-    "idle"
+    direct ? "walk" : "idle"
+  );
+  /* the signer asked to draw again instead of using the drawing of this sitting */
+  const [redraw, setRedraw] = useState(false);
+  /* the place whose tap asked for the drawing (null = none, -1 = redraw only) */
+  const [pendingTap, setPendingTap] = useState<number | null>(null);
+  /* "Draw a new signature" opens empty pads; Cancel puts the drawing back */
+  const padBackup = useRef<{
+    signature: string;
+    initials: string;
+    typedName: string;
+  } | null>(null);
+  /* the page has had time to render its places (a signer without any is then
+     asked for one signature for the whole document) */
+  const [settled, setSettled] = useState(false);
+  const [inlineHosts, setInlineHosts] = useState<Record<string, HTMLElement>>(
+    {}
   );
   const [signature, setSignature] = useState("");
   const [initials, setInitials] = useState("");
@@ -1328,6 +1401,12 @@ function TurnRunner(props: {
   const [useTyped, setUseTyped] = useState(false);
   const [typedName, setTypedName] = useState("");
   const [done, setDone] = useState<Record<string, string>>({});
+  const doneRef = useRef(done);
+  doneRef.current = done;
+  const signatureInkRef = useRef(signatureInk);
+  signatureInkRef.current = signatureInk;
+  const initialsInkRef = useRef(initialsInk);
+  initialsInkRef.current = initialsInk;
   /* answers to the signer's own questions, by stop uid (untouched = stored) */
   const [fills, setFills] = useState<Record<string, OwnedAnswer>>({});
   const [index, setIndex] = useState(0);
@@ -1355,6 +1434,33 @@ function TurnRunner(props: {
     }
   }, [phase, padOn, padReset]);
 
+  /* the drawing of an earlier document of this sitting is ready at once */
+  useEffect(() => {
+    if (!direct) {
+      return undefined;
+    }
+    const before = recallInk(inkOwner);
+    if (!before) {
+      return undefined;
+    }
+    let alive = true;
+    setSignature(before.signature);
+    if (before.initials) {
+      setInitials(before.initials);
+    }
+    Promise.all([
+      cropInkDataUrl(before.signature),
+      before.initials ? cropInkDataUrl(before.initials) : Promise.resolve("")
+    ]).then(([nextSignatureInk, nextInitialsInk]) => {
+      if (alive) {
+        setSignatureInk(nextSignatureInk);
+        setInitialsInk(nextInitialsInk);
+      }
+    });
+    return () => {
+      alive = false;
+    };
+  }, [direct, inkOwner]);
   /* keep the list of places in step with the page */
   useEffect(() => {
     let frame = 0;
@@ -1365,10 +1471,14 @@ function TurnRunner(props: {
         setStops(next);
       }
     };
+    let quiet = 0;
     const schedule = (): void => {
       if (!frame) {
         frame = window.requestAnimationFrame(rescan);
       }
+      // the page is still building: wait for it before deciding it has no place
+      window.clearTimeout(quiet);
+      quiet = window.setTimeout(() => setSettled(true), 700);
     };
     const observer = new MutationObserver(schedule);
     observer.observe(document.body, { childList: true, subtree: true });
@@ -1383,6 +1493,7 @@ function TurnRunner(props: {
       observer.disconnect();
       stopOwned();
       window.removeEventListener("resize", onResize);
+      window.clearTimeout(quiet);
       if (frame) {
         window.cancelAnimationFrame(frame);
       }
@@ -1390,9 +1501,16 @@ function TurnRunner(props: {
   }, [line.key]);
 
   const needsInitials = stops.some((stop) => stop.kind === "initials");
+  /* 0.23.0: a signer whose only boxes are initials (no signature box on the
+     page) is asked for the initials alone and sends no signature drawing */
+  const noSignature =
+    needsInitials && !stops.some((stop) => stop.kind === "signature");
   const hasFills = stops.some((stop) => stop.kind === "fill");
   const hasStops = stops.length > 0;
-  const active = hasStops && phase !== "idle";
+  /* a signer without a place or a question on the page: one signature for the
+     whole document, asked for in a small window over it (0.21.0) */
+  const whole = direct && settled && !hasStops;
+  const active = (hasStops || whole) && phase !== "idle";
 
   /* trigger mode: a page button with class pdf-turn-start starts the turn, but
      only when the signer has initials or questions of their own on the form (a
@@ -1416,7 +1534,7 @@ function TurnRunner(props: {
   }, [trigger, needsWalk, phase]);
 
   /* tell the page (it may hide its own signature bar) */
-  const offered = hasStops && (!trigger || phase !== "idle");
+  const offered = (hasStops || whole) && (!trigger || phase !== "idle");
   useEffect(() => {
     document.body.classList.toggle(BODY_CLASS_ON, offered);
     document.body.classList.toggle(
@@ -1446,6 +1564,86 @@ function TurnRunner(props: {
     [done, fillOf]
   );
   const missing = stops.filter((stop) => stop.required && !isDone(stop));
+  const isDoneRef = useRef(isDone);
+  isDoneRef.current = isDone;
+
+  /* 0.21.0: the signer's own questions are answered in the document itself.
+     Each printed question row of the signer gets an input in place of its
+     answer; the bar only says which one is next. A question that is not a
+     printed row (or not on screen) is still asked for in the bar. */
+  useEffect(() => {
+    if (!direct) {
+      return undefined;
+    }
+    const walking = phase === "walk" || phase === "sending" || phase === "draw";
+    const next: Record<string, HTMLElement> = {};
+    for (const stop of stops) {
+      const row = stop.element;
+      if (
+        stop.kind !== "fill" ||
+        !row ||
+        !walking ||
+        !row.querySelector(":scope > .fsdoc-value")
+      ) {
+        continue;
+      }
+      let host = row.querySelector<HTMLElement>(":scope > .fs-turn__inline");
+      if (!host) {
+        host = document.createElement("span");
+        host.className = "fs-turn fs-turn__inline";
+        row.appendChild(host);
+      }
+      if (!row.hasAttribute("data-fs-turn-inline")) {
+        row.setAttribute("data-fs-turn-inline", "");
+      }
+      next[stop.uid] = host;
+    }
+    setInlineHosts((current) => {
+      const keys = Object.keys(next);
+      return keys.length === Object.keys(current).length &&
+        keys.every((key) => current[key] === next[key])
+        ? current
+        : next;
+    });
+    return undefined;
+  }, [direct, stops, phase]);
+
+  /* 0.21.0: the date signed shows as soon as the signer's signature is in its
+     box (the server writes the real one when the turn is sent) */
+  useEffect(() => {
+    if (!direct) {
+      return undefined;
+    }
+    const signed = stops.some(
+      (stop) =>
+        (stop.kind === "signature" ||
+          (stop.kind === "initials" &&
+            !stops.some((other) => other.kind === "signature"))) &&
+        Boolean(done[stop.uid])
+    );
+    const now = new Date();
+    const text = `${now.getMonth() + 1}/${now.getDate()}/${now.getFullYear()}`;
+    document
+      .querySelectorAll<HTMLElement>(".fs-place--date[data-fs-signer]")
+      .forEach((place) => {
+        if (place.getAttribute("data-fs-signer") !== line.key) {
+          return;
+        }
+        const lineNode = place.querySelector<HTMLElement>(".fs-place__line");
+        if (!lineNode) {
+          return;
+        }
+        const mine = lineNode.hasAttribute("data-fs-turn-date");
+        if (signed && !mine && !place.classList.contains("is-done")) {
+          lineNode.setAttribute("data-fs-turn-date", "");
+          lineNode.textContent = text;
+        } else if (!signed && mine) {
+          lineNode.removeAttribute("data-fs-turn-date");
+          lineNode.innerHTML = "&nbsp;";
+        }
+      });
+    return undefined;
+  }, [direct, stops, done, line.key]);
 
   /* show the turn on the questions: the current one is outlined */
   useEffect(() => {
@@ -1520,6 +1718,20 @@ function TurnRunner(props: {
       document
         .querySelectorAll<HTMLElement>("[data-fs-turn-current]")
         .forEach((element) => element.removeAttribute("data-fs-turn-current"));
+      document
+        .querySelectorAll<HTMLElement>("[data-fs-turn-date]")
+        .forEach((lineNode) => {
+          lineNode.removeAttribute("data-fs-turn-date");
+          lineNode.innerHTML = "&nbsp;";
+        });
+      document
+        .querySelectorAll<HTMLElement>("[data-fs-turn-inline]")
+        .forEach((row) => {
+          row.removeAttribute("data-fs-turn-inline");
+          row
+            .querySelectorAll(":scope > .fs-turn__inline")
+            .forEach((host) => host.remove());
+        });
     },
     []
   );
@@ -1529,6 +1741,16 @@ function TurnRunner(props: {
       const stop = stopsRef.current[stopIndex];
       if (stop && stop.element && stop.element.isConnected) {
         stop.element.scrollIntoView({ behavior: "smooth", block: "center" });
+        // a question answered in the document: the caret goes into its input
+        const input =
+          stop.kind === "fill"
+            ? stop.element.querySelector<HTMLElement>(
+                ".fs-turn__inline input, .fs-turn__inline textarea, .fs-turn__inline select"
+              )
+            : null;
+        if (input && document.activeElement !== input) {
+          input.focus({ preventScroll: true });
+        }
       }
     }, 60);
   }, []);
@@ -1560,6 +1782,49 @@ function TurnRunner(props: {
       return next;
     });
   }, []);
+
+  /** the first place or question after `from` that still waits (-1 = none);
+   *  `justDone` = a place signed a moment ago (its state is not in yet) */
+  const nextOpen = useCallback((from: number, justDone?: string): number => {
+    const list = stopsRef.current;
+    for (let at = from + 1; at < list.length; at += 1) {
+      if (list[at].uid !== justDone && !isDoneRef.current(list[at])) {
+        return at;
+      }
+    }
+    return -1;
+  }, []);
+  /* 0.21.0, the signer's own turn: a tap on a place signs it and moves on, or
+     takes it back; with no drawing yet it asks for one first and then fills
+     the place that was tapped */
+  const signAt = useCallback(
+    (stopIndex: number): void => {
+      const stop = stopsRef.current[stopIndex];
+      if (!stop || stop.kind === "fill") {
+        return;
+      }
+      const ink =
+        stop.kind === "initials"
+          ? initialsInkRef.current
+          : signatureInkRef.current;
+      if (!ink) {
+        setMessage(null);
+        setIndex(stopIndex);
+        setPendingTap(stopIndex);
+        setPhase("draw");
+        return;
+      }
+      const wasDone = Boolean(doneRef.current[stop.uid]);
+      tap(stopIndex);
+      if (!wasDone) {
+        const next = nextOpen(stopIndex, stop.uid);
+        if (next >= 0) {
+          window.setTimeout(() => goTo(next), 450);
+        }
+      }
+    },
+    [tap, goTo, nextOpen]
+  );
 
   /* while walking, a tap on one of the signer's places signs it or takes it back */
   useEffect(() => {
@@ -1594,16 +1859,29 @@ function TurnRunner(props: {
         goTo(stopIndex);
         return;
       }
-      tap(stopIndex);
+      if (direct) {
+        signAt(stopIndex);
+      } else {
+        tap(stopIndex);
+      }
     };
     document.addEventListener("click", onClick, true);
     return () => document.removeEventListener("click", onClick, true);
-  }, [phase, tap, goTo]);
+  }, [phase, tap, goTo, direct, signAt]);
 
   const finish = (): void => {
     if (missing.length > 0) {
+      const questionsOnly = missing.every((item) => item.kind === "fill");
       setMessage(
-        missing.length === 1
+        direct
+          ? questionsOnly
+            ? missing.length === 1
+              ? "One question still needs your answer."
+              : `${missing.length} questions still need your answer.`
+            : missing.length === 1
+            ? "One place still needs you."
+            : `${missing.length} places still need you.`
+          : missing.length === 1
           ? "One place still needs you before you can finish."
           : `${missing.length} places still need you before you can finish.`
       );
@@ -1632,7 +1910,7 @@ function TurnRunner(props: {
     setPhase("sending");
     rememberInk(inkOwner, signature, needsInitials ? initials : "");
     action.execute({
-      signature: signatureInk || signature,
+      signature: noSignature ? "" : signatureInk || signature,
       initials: needsInitials ? initialsInk || initials : "",
       places: JSON.stringify(places),
       answers: JSON.stringify(answers)
@@ -1651,15 +1929,75 @@ function TurnRunner(props: {
       cropInkDataUrl(withSignature),
       needsInitials ? cropInkDataUrl(withInitials) : Promise.resolve("")
     ]).then(([nextSignatureInk, nextInitialsInk]) => {
+      padBackup.current = null;
       setSignatureInk(nextSignatureInk);
       setInitialsInk(nextInitialsInk);
       setPhase("walk");
-      setIndex(0);
-      reveal(0);
+      if (!direct) {
+        setIndex(0);
+        reveal(0);
+        return;
+      }
+      // the place whose tap asked for the drawing is signed with it
+      const at = pendingTap;
+      setPendingTap(null);
+      const tapped = at !== null && at >= 0 ? stopsRef.current[at] : undefined;
+      if (at !== null && tapped && tapped.kind !== "fill") {
+        const inkNow =
+          tapped.kind === "initials" ? nextInitialsInk : nextSignatureInk;
+        if (inkNow) {
+          setDone((current) =>
+            current[tapped.uid]
+              ? current
+              : { ...current, [tapped.uid]: new Date().toISOString() }
+          );
+          const next = nextOpen(at, tapped.uid);
+          if (next >= 0) {
+            window.setTimeout(() => goTo(next), 450);
+          }
+        }
+      }
     });
   };
+  /* a signer without a place on the page: the one signature for the document */
+  const signWhole = (): void => {
+    const action = props.action;
+    if (!action || !action.canExecute) {
+      setMessage(
+        "This page cannot finish the signature. Please ask a staff member for help."
+      );
+      return;
+    }
+    cropInkDataUrl(signature).then((ink) => {
+      setMessage(null);
+      setPhase("sending");
+      rememberInk(inkOwner, signature, "");
+      action.execute({
+        signature: ink || signature,
+        initials: "",
+        places: "{}",
+        answers: "{}"
+      });
+      window.setTimeout(
+        () => setPhase((current) => (current === "sending" ? "walk" : current)),
+        15000
+      );
+    });
+  };
+  /* ... asked for at once when the signer has just said they are done reading
+     (a page button with class fs-turn-autostart, e.g. Continue) */
+  const wholeAsked = useRef(false);
+  useEffect(() => {
+    if (!whole || wholeAsked.current || phase !== "walk") {
+      return;
+    }
+    wholeAsked.current = true;
+    if (Date.now() - lastAutoStartAt < AUTO_START_MS) {
+      setPhase("draw");
+    }
+  }, [whole, phase]);
 
-  if (!hasStops) {
+  if (!hasStops && !whole) {
     return null;
   }
   const signCount = stops.filter((stop) => stop.kind === "signature").length;
@@ -1668,95 +2006,42 @@ function TurnRunner(props: {
   const counts = [
     fillCount ? `${fillCount} to fill in` : "",
     initialCount ? `${initialCount} to initial` : "",
-    `${Math.max(1, signCount)} to sign`
+    noSignature ? "" : `${Math.max(1, signCount)} to sign`
   ]
     .filter(Boolean)
     .join(" · ");
 
-  /* the drawing of an earlier document of this sitting, when it covers what
-     this document asks for (initials too, if it has any) */
-  const earlier = recallInk(inkOwner);
-  const earlierFits = !!earlier && (!needsInitials || !!earlier.initials);
-  const startWithEarlier = (): void => {
-    if (!earlier) {
-      setPhase("draw");
-      return;
-    }
-    setSignature(earlier.signature);
-    if (earlier.initials) {
-      setInitials(earlier.initials);
-    }
-    if (!earlierFits) {
-      // initials are new on this document: draw only those
-      setPhase("draw");
-      return;
-    }
-    setMessage(null);
-    startWalk(earlier.signature, earlier.initials);
-  };
-
   if (phase === "idle") {
-    if (trigger) {
-      return null;
-    }
-    if (earlier) {
-      return createPortal(
-        <div className="fs-turn fs-turn__bar" role="group" aria-label="Signing">
-          <div className="fs-turn__bar-info">
-            <b>Ready to sign{line.name ? `, ${line.name}` : ""}?</b>
-            <span className="fs-turn__hint">
-              Read the document first. {counts}.{" "}
-              {earlierFits
-                ? "You sign with the signature you drew before: just tap each place."
-                : "Your signature is the one you drew before; this document also asks for your initials."}
-            </span>
-          </div>
-          <div className="fs-turn__bar-btns">
-            <button
-              type="button"
-              className="fs-turn__btn"
-              onClick={() => setPhase("draw")}
-            >
-              Draw a new signature
-            </button>
-            <button
-              type="button"
-              className="fs-turn__btn fs-turn__btn--primary"
-              onClick={startWithEarlier}
-            >
-              Start signing
-            </button>
-          </div>
-        </div>,
-        document.body
-      );
-    }
-    return createPortal(
-      <div className="fs-turn fs-turn__bar" role="group" aria-label="Signing">
-        <div className="fs-turn__bar-info">
-          <b>Ready to sign{line.name ? `, ${line.name}` : ""}?</b>
-          <span className="fs-turn__hint">
-            Read the document first. {counts}.
-          </span>
-        </div>
-        <div className="fs-turn__bar-btns">
-          <button
-            type="button"
-            className="fs-turn__btn fs-turn__btn--primary"
-            onClick={() => setPhase("draw")}
-          >
-            Start signing
-          </button>
-        </div>
-      </div>,
-      document.body
-    );
+    // only the staff-started walk waits (for its page button)
+    return null;
   }
 
   if (phase === "draw") {
+    // the one signature for the document: the drawing of this sitting is shown
+    // again, ready to use
+    const keepInk = whole && !redraw && Boolean(signatureInk) && Boolean(signature);
+    // 0.22.0: the signature of this sitting is kept and only the initials are
+    // missing (an earlier document had none): the window asks for the initials alone
+    const initialsOnly =
+      direct &&
+      !whole &&
+      needsInitials &&
+      !useTyped &&
+      Boolean(signatureInk) &&
+      Boolean(signature) &&
+      !initialsInk &&
+      padBackup.current === null;
+    // ... or the signer has no signature box at all (0.23.0)
+    const initialsAlone = initialsOnly || noSignature;
     const room = Math.min(viewport - 48, 640);
     const narrow = room < 520;
-    const initialsWidth = needsInitials ? (narrow ? room : 180) : 0;
+    const initialsWidth = needsInitials
+      ? initialsAlone
+        ? Math.min(room, 320)
+        : narrow
+        ? room
+        : 180
+      : 0;
     const padWidth = Math.max(
       200,
       needsInitials && !narrow ? room - initialsWidth - 16 : room
@@ -1768,20 +2053,81 @@ function TurnRunner(props: {
           className="fs-turn__draw"
           role="dialog"
           aria-modal="true"
-          aria-label="Draw your signature"
+          aria-label={initialsAlone ? "Draw your initials" : "Draw your signature"}
         >
           <div className="fs-turn__title">
-            Draw your signature once{line.name ? `, ${line.name}` : ""}
+            {whole
+              ? `Sign here${line.name ? `, ${line.name}` : ""}`
+              : initialsAlone
+              ? `Draw your initials${line.name ? `, ${line.name}` : ""}`
+              : direct
+              ? `Draw your signature${line.name ? `, ${line.name}` : ""}`
+              : `Draw your signature once${line.name ? `, ${line.name}` : ""}`}
           </div>
-          <div className="fs-turn__text">
-            You will tap each place on the document to add{" "}
-            {needsInitials
-              ? "your initials or your signature"
-              : "your signature"}
-            {hasFills ? ", and answer the questions that are yours" : ""}.
-            Nothing is signed until you tap it.
-          </div>
+          {whole ? (
+            <div className="fs-turn__text">
+              {line.statement ||
+                "Your signature goes at the end of this document."}
+            </div>
+          ) : noSignature ? (
+            <div className="fs-turn__text">
+              {direct
+                ? pendingTap !== null && pendingTap >= 0
+                  ? "You draw your initials once. The box you tapped is filled with them. After that, a tap fills a box."
+                  : "You draw your initials once. A tap fills a box with them."
+                : `You will tap each place on the document to add your initials${
+                    hasFills ? ", and answer the questions that are yours" : ""
+                  }. Nothing is initialed until you tap it.`}
+            </div>
+          ) : initialsOnly ? (
+            <div className="fs-turn__text">
+              Your signature is kept. You draw your initials once. The box you
+              tapped is filled with them. After that, a tap fills a box.
+            </div>
+          ) : direct ? (
+            <div className="fs-turn__text">
+              {needsInitials
+                ? "You draw your signature and your initials once."
+                : "You draw your signature once."}{" "}
+              {pendingTap !== null && pendingTap >= 0
+                ? "The box you tapped is filled with it. After that, a tap fills a box."
+                : "A tap fills a box with it."}
+            </div>
+          ) : (
+            <div className="fs-turn__text">
+              You will tap each place on the document to add{" "}
+              {needsInitials
+                ? "your initials or your signature"
+                : "your signature"}
+              {hasFills ? ", and answer the questions that are yours" : ""}.
+              Nothing is signed until you tap it.
+            </div>
+          )}
+          {keepInk ? (
+            <div className="fs-turn__kept">
+              <div className="fs-turn__pad-head">
+                <span className="fs-turn__lab">Your signature</span>
+                <span className="fs-turn__pad-actions">
+                  <button
+                    type="button"
+                    className="fs-turn__link"
+                    onClick={() => {
+                      setRedraw(true);
+                      setSignature("");
+                      setTypedName("");
+                    }}
+                  >
+                    Draw a new signature
+                  </button>
+                </span>
+              </div>
+              <div className="fs-turn__kept-ink">
+                <img src={signatureInk} alt="Your signature" />
+              </div>
+            </div>
+          ) : (
           <div className="fs-turn__pads">
+            {initialsAlone ? null : (
             <div className="fs-turn__pad" style={{ width: padWidth }}>
               <div className="fs-turn__pad-head">
                 <span className="fs-turn__lab">Your signature</span>
@@ -1857,6 +2203,7 @@ function TurnRunner(props: {
                 placeholder={useTyped ? "" : "Sign here with your finger"}
               />
             </div>
+            )}
             {needsInitials ? (
               <div className="fs-turn__pad" style={{ width: initialsWidth }}>
                 <div className="fs-turn__pad-head">
@@ -1890,16 +2237,24 @@ function TurnRunner(props: {
               </div>
             ) : null}
           </div>
+          )}
           {message ? <div className="fs-turn__alert">{message}</div> : null}
           {pad.note ? <div className="fs-turn__padnote">{pad.note}</div> : null}
           <div className="fs-turn__foot">
-            <span className="fs-turn__text">{counts}</span>
+            <span className="fs-turn__text">{whole ? "" : counts}</span>
             <button
               type="button"
               className="fs-turn__btn"
               onClick={() => {
                 setMessage(null);
-                setPhase("idle");
+                setPendingTap(null);
+                if (padBackup.current) {
+                  setSignature(padBackup.current.signature);
+                  setInitials(padBackup.current.initials);
+                  setTypedName(padBackup.current.typedName);
+                  padBackup.current = null;
+                }
+                setPhase(direct ? "walk" : "idle");
               }}
             >
               Cancel
@@ -1907,12 +2262,57 @@ function TurnRunner(props: {
             <button
               type="button"
               className="fs-turn__btn fs-turn__btn--primary"
-              disabled={!signature || (needsInitials && !initials)}
-              onClick={() => startWalk()}
+              disabled={
+                noSignature
+                  ? !initials
+                  : !signature || (needsInitials && !initials)
+              }
+              onClick={() => (whole ? signWhole() : startWalk())}
             >
-              Start
+              {whole
+                ? "Sign"
+                : initialsAlone && direct
+                ? "Use these initials"
+                : direct
+                ? "Use this signature"
+                : "Start"}
             </button>
           </div>
+        </div>
+      </div>,
+      document.body
+    );
+  }
+
+  const sending = phase === "sending";
+  if (whole) {
+    // the one signature for the document: the bar opens the small window
+    return createPortal(
+      <div className="fs-turn fs-turn__bar" role="group" aria-label="Signing">
+        <div className="fs-turn__bar-info">
+          <b>{line.title}</b>
+          <span
+            className={`fs-turn__hint${message ? " is-warning" : ""}`}
+            role="status"
+          >
+            {sending
+              ? "Saving your signature…"
+              : message || "Read the document, then tap Sign."}
+          </span>
+        </div>
+        <div className="fs-turn__bar-btns">
+          <button
+            type="button"
+            className="fs-turn__btn fs-turn__btn--primary"
+            disabled={sending}
+            onClick={() => {
+              setMessage(null);
+              setRedraw(false);
+              setPhase("draw");
+            }}
+          >
+            Sign
+          </button>
         </div>
       </div>,
       document.body
@@ -1922,66 +2322,152 @@ function TurnRunner(props: {
   const stop = stops[Math.min(index, stops.length - 1)];
   const isLast = index >= stops.length - 1;
   // a place still empty: the bar's main button fills it (a question is
-  // answered in the bar itself)
+  // answered in the document, or in the bar itself)
   const needsAct = Boolean(stop && stop.kind !== "fill" && !isDone(stop));
+  const inline = Boolean(stop && stop.kind === "fill" && inlineHosts[stop.uid]);
+  /* the signer's own turn: Next goes to what still waits, and sends the turn
+     when nothing does */
+  const upNext = direct ? nextOpen(index) : -1;
   const hint = ((): string => {
     if (!stop) {
       return "";
     }
-    if (isLast && missing.length === 0 && isDone(stop)) {
+    if (direct && missing.length === 0 && upNext < 0 && isDone(stop)) {
+      return "All set. Tap Next.";
+    }
+    if (!direct && isLast && missing.length === 0 && isDone(stop)) {
       return "Check the page, then tap Finish.";
     }
     if (stop.kind === "fill") {
       const caption = stop.question ? stop.question.label.trim() : "";
-      return `${caption || "Fill this in"}${
-        stop.required ? "" : " (you may leave it empty)"
-      }`;
+      const optional = stop.required ? "" : " (you may leave it empty)";
+      return inline
+        ? `${caption || "Your answer"}: type it in the document${optional}.`
+        : `${caption || "Fill this in"}${optional}`;
     }
     if (stop.kind === "signature") {
+      if (direct) {
+        return isDone(stop)
+          ? missing.length > 0
+            ? "Signed. Tap Next for what is left."
+            : "Signed. Tap the box to take it back."
+          : Object.keys(done).length === 0
+          ? "Read the document, then tap Sign."
+          : "Tap Sign, or the box, to sign here.";
+      }
       return isDone(stop)
         ? "Signed. Tap the box to take it back."
         : "Tap Sign to put your signature here.";
     }
     return isDone(stop)
       ? "Initialed. Tap the box to take it back."
+      : direct
+      ? stop.required
+        ? "Tap the box to add your initials."
+        : "Tap the box to add your initials, or skip this one."
       : stop.required
       ? "Add your initials here."
       : "Add your initials here, or skip this one.";
   })();
   const act = (): void => {
     const at = index;
+    if (direct) {
+      // the box may be further down: show it while it is signed
+      reveal(at);
+      signAt(at);
+      return;
+    }
     tap(at);
     if (at < stops.length - 1) {
       window.setTimeout(() => goTo(at + 1), 450);
     }
   };
-  const sending = phase === "sending";
-  return active
-    ? createPortal(
+  const forward = (): void => {
+    if (!direct) {
+      if (isLast) {
+        finish();
+      } else {
+        goTo(index + 1);
+      }
+      return;
+    }
+    if (upNext >= 0) {
+      goTo(upNext);
+    } else {
+      finish();
+    }
+  };
+  // one place only: the count says nothing the page does not
+  const showCount = !direct || stops.length > 1;
+  const fillPortals = direct
+    ? stops
+        .filter((item) => item.kind === "fill" && inlineHosts[item.uid])
+        .map((item) =>
+          item.question
+            ? createPortal(
+                <span
+                  className="fs-turn__inline-field"
+                  onFocusCapture={() => {
+                    const at = stopsRef.current.findIndex(
+                      (other) => other.uid === item.uid
+                    );
+                    if (at >= 0) {
+                      setIndex(at);
+                    }
+                  }}
+                >
+                  <FillControl
+                    question={item.question}
+                    value={fillOf(item)}
+                    disabled={sending}
+                    onChange={(next) => {
+                      setMessage(null);
+                      setFills((current) => ({ ...current, [item.uid]: next }));
+                    }}
+                  />
+                </span>,
+                inlineHosts[item.uid],
+                item.uid
+              )
+            : null
+        )
+    : null;
+  return active ? (
+    <Fragment>
+      {fillPortals}
+      {createPortal(
         <div
-          className="fs-turn fs-turn__bar"
+          className={`fs-turn fs-turn__bar${direct ? " fs-turn__bar--direct" : ""}`}
           role="group"
           aria-label="Signing steps"
         >
           <div className="fs-turn__bar-info">
-            <b>
-              {Math.min(index + 1, stops.length)} of {stops.length}
-            </b>
-            <span className="fs-turn__meter">
-              <i
-                style={{
-                  width: `${Math.round(((index + 1) / stops.length) * 100)}%`
-                }}
-              />
-            </span>
+            {showCount ? (
+              <b>
+                {Math.min(index + 1, stops.length)} of {stops.length}
+              </b>
+            ) : null}
+            {showCount ? (
+              <span className="fs-turn__meter">
+                <i
+                  style={{
+                    width: `${Math.round(((index + 1) / stops.length) * 100)}%`
+                  }}
+                />
+              </span>
+            ) : null}
             <span
               className={`fs-turn__hint${message ? " is-warning" : ""}`}
               role="status"
             >
-              {sending ? "Saving your signature…" : message || hint}
+              {sending
+                ? noSignature
+                  ? "Saving your initials…"
+                  : "Saving your signature…"
+                : message || hint}
             </span>
           </div>
-          {stop && stop.kind === "fill" && stop.question ? (
+          {stop && stop.kind === "fill" && stop.question && !inline ? (
             <div className="fs-turn__bar-fill">
               <FillControl
                 key={stop.uid}
@@ -1996,45 +2482,80 @@ function TurnRunner(props: {
             </div>
           ) : null}
           <div className="fs-turn__bar-btns">
-            <button
-              type="button"
-              className="fs-turn__btn"
-              disabled={sending}
-              onClick={() => (index === 0 ? setPhase("draw") : goTo(index - 1))}
-            >
-              Back
-            </button>
+            {direct ? (
+              index === 0 ? (
+                (noSignature ? initialsInk : signatureInk) ? (
+                  <button
+                    type="button"
+                    className="fs-turn__btn fs-turn__btn--quiet"
+                    disabled={sending}
+                    onClick={() => {
+                      setMessage(null);
+                      // a new drawing starts on empty pads (0.22.0: the old
+                      // drawing stayed on the pad and new strokes went on top)
+                      padBackup.current = { signature, initials, typedName };
+                      setSignature("");
+                      setInitials("");
+                      setTypedName("");
+                      setPendingTap(-1);
+                      setPhase("draw");
+                    }}
+                  >
+                    {noSignature ? "Draw new initials" : "Draw a new signature"}
+                  </button>
+                ) : null
+              ) : (
+                <button
+                  type="button"
+                  className="fs-turn__btn"
+                  disabled={sending}
+                  onClick={() => goTo(index - 1)}
+                >
+                  Back
+                </button>
+              )
+            ) : (
+              <button
+                type="button"
+                className="fs-turn__btn"
+                disabled={sending}
+                onClick={() =>
+                  index === 0 ? setPhase("draw") : goTo(index - 1)
+                }
+              >
+                Back
+              </button>
+            )}
             {needsAct && stop && !stop.required ? (
               <button
                 type="button"
                 className="fs-turn__btn"
                 disabled={sending}
-                onClick={() => (isLast ? finish() : goTo(index + 1))}
+                onClick={forward}
               >
-                {isLast ? "Finish" : "Skip"}
+                {!direct && isLast ? "Finish" : "Skip"}
               </button>
             ) : null}
             <button
               type="button"
               className="fs-turn__btn fs-turn__btn--primary"
               disabled={sending}
-              onClick={() =>
-                needsAct ? act() : isLast ? finish() : goTo(index + 1)
-              }
+              onClick={() => (needsAct ? act() : forward())}
             >
               {needsAct
                 ? stop && stop.kind === "initials"
                   ? "Add initials"
                   : "Sign"
-                : isLast
+                : !direct && isLast
                 ? "Finish"
                 : "Next"}
             </button>
           </div>
         </div>,
         document.body
-      )
-    : null;
+      )}
+    </Fragment>
+  ) : null;
 }
 
 /* ------------------------------------------------------------- the designer */
@@ -2151,7 +2672,7 @@ export function placingCountText(
   if (placingFor) {
     return (
       describeSignerPlaces(placingFor, components) ||
-      "Nothing on the template yet. Prints with the signatures at the end."
+      "Nothing on the template yet. Place a signature or initials box before you publish."
     );
   }
   const free = components.filter(
@@ -2187,8 +2708,9 @@ export function newPlaceProps(
 
 const PART_HELP: Record<SignPart, string> = {
   signature:
-    "The signature shows here once the signer signs. A signer without a signature place on any template signs with the signatures at the end.",
-  initials: "The signer taps here to initial during their turn.",
+    "The signature shows here once the signer signs. Every signer of a template needs at least one signature or initials box before the template can be published.",
+  initials:
+    "The signer taps here to initial during their turn. A signer may have initials boxes only, without a signature box.",
   date: "Fills itself with the date the signer signs.",
   name: "Fills itself with the signer's name when they sign.",
   title: "Fills itself with the signer's title on the form when they sign."
@@ -2368,15 +2890,20 @@ export function checkSigning(
     }
     for (const signer of signers) {
       const mine = places.filter((place) => place.signer === signer.key);
-      const hasSignature = mine.some(
-        (place) => (place.signPart || "signature") === "signature"
-      );
-      if (!hasSignature && places.length > 0) {
+      // 0.22.0: every signer of a template needs a box to tap (the publish
+      // rule of 12/4), also when the template has no place at all yet.
+      // 0.23.0: initials boxes alone are enough (decision of 12/7); a date,
+      // printed name or title fills itself and is not a box to tap.
+      const hasBox = mine.some((place) => {
+        const part = normalizeSignPart(place.signPart) || "signature";
+        return part === "signature" || part === "initials";
+      });
+      if (!hasBox) {
         issues.push({
           componentId: "",
           text: mine.length
-            ? `${signer.title} has places on the template but no signature. The signature will print with the signatures at the end.`
-            : `${signer.title} has no place on the template. The signature will print with the signatures at the end.`
+            ? `${signer.title} has places on the template but no signature or initials box. Every signer needs one before the template can be published.`
+            : `${signer.title} has no signature or initials box on the template. Every signer needs one before the template can be published.`
         });
       }
     }

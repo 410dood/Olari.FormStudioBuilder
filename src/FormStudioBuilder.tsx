@@ -1289,7 +1289,7 @@ const LABEL_LAYOUT_OPTIONS: Array<{ value: LabelLayout; label: string }> = [
   { value: "block", label: "Block (top)" },
   { value: "inline", label: "Inline (left)" }
 ];
-const COLUMN_SPAN_SNAP_STOPS = [1, 2, 3, 4, 6, 12];
+const COLUMN_SPAN_SNAP_STOPS = [1, 2, 3, 4, 6, 8, 10, 12];
 const SECTION_VISIBILITY_DATA_KEY = "__sectionVisibility";
 const PDF_PRINT_SHELL_STYLES = `
   @page {
@@ -3276,6 +3276,95 @@ interface OutputItem {
   html: string;
   /** Headings only: 1 = Heading, 2 = Subheading, and so on. */
   level?: number;
+  /** Content only: the designer row the item sits in (outputDesignerRows). */
+  row?: { id: number; span: number; place?: SignPart };
+}
+/** The row of the designer's 12-track grid each component sits in: a row is
+ *  filled left to right until the next width does not fit, per section and
+ *  section column. Components a visibility rule hides take no cell. */
+function outputDesignerRows(
+  components: FormComponent[],
+  isShown: (component: FormComponent) => boolean
+): Map<string, { id: number; span: number }> {
+  const rows = new Map<string, { id: number; span: number }>();
+  const lanes = new Map<string, { id: number; used: number }>();
+  let nextId = 0;
+  components.forEach((component) => {
+    if (!isShown(component)) {
+      return;
+    }
+    const laneKey = `${resolveComponentSectionKey(component)}|${
+      Number(component.sectionColumns) > 1
+        ? Number(component.sectionColumn) || `auto${component.id}`
+        : 1
+    }`;
+    const span =
+      component.type === "datagrid" || component.type === "systemDatagrid2"
+        ? 12
+        : clamp(
+            Math.floor(
+              Number(component.columnSpan) || defaultColumnSpan(component.type)
+            ),
+            1,
+            12
+          );
+    let lane = lanes.get(laneKey);
+    if (!lane || lane.used + span > 12) {
+      nextId += 1;
+      lane = { id: nextId, used: 0 };
+      lanes.set(laneKey, lane);
+    }
+    lane.used += span;
+    rows.set(component.id, { id: lane.id, span });
+  });
+  return rows;
+}
+/** A signing place and what the designer put beside it in the same row print
+ *  side by side (0.23.0: initials in front of their statement). Rows without
+ *  a place, and rows of places only, print as before. */
+function joinOutputSignRows(items: OutputItem[]): OutputItem[] {
+  const joined: OutputItem[] = [];
+  let run: OutputItem[] = [];
+  const flush = (): void => {
+    if (
+      run.length > 1 &&
+      run.some((item) => item.row?.place) &&
+      run.some((item) => !item.row?.place)
+    ) {
+      const initials = run.some((item) => item.row?.place === "initials");
+      joined.push({
+        kind: "content",
+        html: `<div class="fsdoc-signrow${
+          initials ? " fsdoc-signrow--initials" : ""
+        }">${run
+          .map(
+            (item) =>
+              `<div class="fsdoc-signrow__cell${
+                item.row?.place
+                  ? ` fsdoc-signrow__cell--place fsdoc-signrow__cell--${item.row.place}`
+                  : ""
+              }" style="flex-grow: ${item.row?.span || 12};">${item.html}</div>`
+          )
+          .join("")}</div>`
+      });
+    } else {
+      joined.push(...run);
+    }
+    run = [];
+  };
+  items.forEach((item) => {
+    if (item.kind !== "content" || !item.row) {
+      flush();
+      joined.push(item);
+      return;
+    }
+    if (run.length && run[0].row?.id !== item.row.id) {
+      flush();
+    }
+    run.push(item);
+  });
+  flush();
+  return joined;
 }
 function resolveOutputSpace(value: unknown): OutputSpace | undefined {
   const normalized = clean(value).toLowerCase();
@@ -3916,17 +4005,34 @@ function resolveDocumentOutputHtml(
     }
   });
   const documentTitle = clean(definition.title).toLowerCase();
+  const orderedComponents = orderComponentsBySection(definition.components);
+  const designerRows = outputDesignerRows(orderedComponents, (component) =>
+    isComponentVisibleForSummary(component, data, componentsByKey)
+  );
   const items: OutputItem[] = [];
   // answer keys whose Fill from Prior mark is already printed
   const priorMarked = new Set<string>();
   let lastSectionKey: string | null = null;
-  orderComponentsBySection(definition.components).forEach((component) => {
+  orderedComponents.forEach((component) => {
     if (onlyComponentId && component.id !== onlyComponentId) {
       return;
     }
     let item = renderComponent(component);
     if (!item) {
       return;
+    }
+    const designerRow = designerRows.get(component.id);
+    if (item.kind === "content" && designerRow && !onlyComponentId) {
+      item = {
+        ...item,
+        row: {
+          ...designerRow,
+          place:
+            component.type === "signature"
+              ? placeSpecOf(component).part
+              : undefined
+        }
+      };
     }
     if (item.kind === "content" && component.owner) {
       // a question its signer fills in during their turn: the turn finds it
@@ -3977,10 +4083,12 @@ function resolveDocumentOutputHtml(
     }
     items.push(item);
   });
-  const printed = pruneEmptyOutputHeadings(
-    items,
-    outputStyle.outputUnanswered === "hide",
-    withNotes
+  const printed = joinOutputSignRows(
+    pruneEmptyOutputHeadings(
+      items,
+      outputStyle.outputUnanswered === "hide",
+      withNotes
+    )
   );
   if (!printed.some((item) => item.kind !== "space")) {
     return "";
@@ -10830,6 +10938,8 @@ function ObjectTemplate(props: any): ReactElement {
         columnSpan?: number;
         /** "Filled in by" a signer during their turn (0.16.0). */
         owner?: string;
+        /** A signer's initials place: its width also stops on a sixth. */
+        initialsPlace?: boolean;
       }
     >;
     previewReorderEnabled?: boolean;
@@ -11520,7 +11630,8 @@ function ObjectTemplate(props: any): ReactElement {
     (
       event: ReactPointerEvent<HTMLDivElement>,
       itemKey: string,
-      startSpan: number
+      startSpan: number,
+      stops: readonly number[] = DESIGNER_WIDTH_STOPS
     ) => {
       if (!onPreviewResize) {
         return;
@@ -11547,7 +11658,7 @@ function ObjectTemplate(props: any): ReactElement {
         )?.getBoundingClientRect().left ?? gridRect.left;
       // The stop a field already sits on (or nearest to): dragging back onto
       // it leaves an in-between width such as 3/12 or 8/12 untouched.
-      const startStop = snapColumnSpan(startSpan, true, DESIGNER_WIDTH_STOPS);
+      const startStop = snapColumnSpan(startSpan, true, stops);
       let draftSpan = startSpan;
       let moved = false;
       handle.setPointerCapture(pointerId);
@@ -11562,12 +11673,12 @@ function ObjectTemplate(props: any): ReactElement {
         moved = true;
         let nextSpan: number;
         if (snapToResize) {
-          // Nearest of third / half / full to the pointer's column; ceil
-          // puts the switch points at 5 and 9 columns (0.42 / 0.75 of the row).
+          // Nearest width stop to the pointer's column (ceil; a tie goes to
+          // the smaller stop).
           const stop = snapColumnSpan(
             Math.ceil((moveEvent.clientX - colLeft) / pxPerColumn),
             true,
-            DESIGNER_WIDTH_STOPS
+            stops
           );
           nextSpan = stop === startStop ? startSpan : stop;
         } else {
@@ -11608,7 +11719,8 @@ function ObjectTemplate(props: any): ReactElement {
     (
       event: ReactKeyboardEvent<HTMLDivElement>,
       itemKey: string,
-      currentSpan: number
+      currentSpan: number,
+      stops: readonly number[] = DESIGNER_WIDTH_STOPS
     ) => {
       if (!onPreviewResize) {
         return;
@@ -11620,8 +11732,8 @@ function ObjectTemplate(props: any): ReactElement {
       event.stopPropagation();
       const nextSpan =
         event.key === "ArrowRight"
-          ? DESIGNER_WIDTH_STOPS.find((stop) => stop > currentSpan)
-          : [...DESIGNER_WIDTH_STOPS].reverse().find((stop) => stop < currentSpan);
+          ? stops.find((stop) => stop > currentSpan)
+          : [...stops].reverse().find((stop) => stop < currentSpan);
       if (nextSpan !== undefined) {
         onPreviewResize(itemKey, nextSpan);
       }
@@ -11725,6 +11837,10 @@ function ObjectTemplate(props: any): ReactElement {
       // by these attributes; the chip says who fills it in.
       const itemMeta = formContext.componentMetaByKey?.[itemKey];
       const itemOwner = itemMeta?.owner || "";
+      // An initials place may be as narrow as its box (0.23.0).
+      const widthStops = itemMeta?.initialsPlace
+        ? INITIALS_WIDTH_STOPS
+        : DESIGNER_WIDTH_STOPS;
       return (
         <div
           key={`${itemKey || item.name}_wrap`}
@@ -11972,15 +12088,23 @@ function ObjectTemplate(props: any): ReactElement {
               aria-label={`Width of ${itemKey}`}
               aria-orientation="horizontal"
               aria-valuemin={0}
-              aria-valuemax={DESIGNER_WIDTH_STOPS.length - 1}
-              aria-valuenow={DESIGNER_WIDTH_STOPS.indexOf(
-                snapColumnSpan(shownSpan, true, DESIGNER_WIDTH_STOPS)
+              aria-valuemax={widthStops.length - 1}
+              aria-valuenow={widthStops.indexOf(
+                snapColumnSpan(shownSpan, true, widthStops)
               )}
               aria-valuetext={`${designerWidthName(shownSpan)} (${shownSpan} of 12 columns)`}
               title={
                 snapToResize
-                  ? "Drag the edge to resize: third, half or full. Arrow keys work too."
-                  : "Drag the edge to resize. Arrow keys step third, half, full."
+                  ? `Drag the edge to resize: ${
+                      itemMeta?.initialsPlace
+                        ? "sixth, third, half"
+                        : "third, half, two thirds, five sixths"
+                    } or full. Arrow keys work too.`
+                  : `Drag the edge to resize. Arrow keys step ${
+                      itemMeta?.initialsPlace
+                        ? "sixth, third, half"
+                        : "third, half, two thirds, five sixths"
+                    }, full.`
               }
               onDragStart={(event) => {
                 event.preventDefault();
@@ -11988,10 +12112,10 @@ function ObjectTemplate(props: any): ReactElement {
               }}
               onClick={(event) => event.stopPropagation()}
               onPointerDown={(event) =>
-                handleResizePointerDown(event, itemKey, itemSpan)
+                handleResizePointerDown(event, itemKey, itemSpan, widthStops)
               }
               onKeyDown={(event) =>
-                handleResizeKeyDown(event, itemKey, itemSpan)
+                handleResizeKeyDown(event, itemKey, itemSpan, widthStops)
               }
             />
           ) : null}{" "}
@@ -15851,8 +15975,12 @@ const PREVIEW_FORM_WIDGETS = {
   multiSelectDropdown: MultiSelectDropdownWidget,
   TextareaWidget: StableTextareaWidget
 };
-/** Third / half / full on the 12-track grid. */
-const DESIGNER_WIDTH_STOPS = [4, 6, 12];
+/** Third / half / two thirds / five sixths / full on the 12-track grid.
+ *  0.23.1: 8 and 10 complete a row beside a third or a sixth (an initials
+ *  place), so the next item does not flow up into the row. */
+const DESIGNER_WIDTH_STOPS = [4, 6, 8, 10, 12];
+/** An initials place also stops on a sixth: about the width of its box. */
+const INITIALS_WIDTH_STOPS = [2, 4, 6, 12];
 // Stable empties, so the viewer's fields do not see a new `{}` on every render.
 const NO_DESIGNER_INSIGHTS: Record<string, DesignerFieldInsight> =
   Object.freeze({});
@@ -15865,10 +15993,16 @@ const DESIGNER_RELATION_LABELS: Record<"source" | "dependant", string> = {
 /** Pointer travel before an edge press counts as a drag. */
 const RESIZE_DRAG_THRESHOLD_PX = 12;
 function designerWidthName(span: number): string {
-  return span === 4
+  return span === 2
+    ? "Sixth"
+    : span === 4
     ? "Third"
     : span === 6
     ? "Half"
+    : span === 8
+    ? "Two thirds"
+    : span === 10
+    ? "Five sixths"
     : span === 12
     ? "Full"
     : `${span}/12`;
@@ -18586,10 +18720,12 @@ function FormStudioBuilderMain(
           columnSpan: component.columnSpan,
           hasVisibilityRules: Boolean(component.visibility?.rules?.length),
           sharedFieldRef: clean(component.sharedFieldRef) || undefined,
-          owner: component.owner
+          owner: component.owner,
+          initialsPlace:
+            isSignerPlace(component) && component.signPart === "initials"
         };
         return map;
-      }, {} as Record<string, { id?: string; orderIndex?: number; section?: string; sectionId?: string; sectionOrder?: number; sectionColumns?: number; sectionColumn?: number; sectionCollapsible?: boolean; sectionCollapsedByDefault?: boolean; columnSpan?: number; hasVisibilityRules?: boolean; sharedFieldRef?: string; owner?: string }>),
+      }, {} as Record<string, { id?: string; orderIndex?: number; section?: string; sectionId?: string; sectionOrder?: number; sectionColumns?: number; sectionColumn?: number; sectionCollapsible?: boolean; sectionCollapsedByDefault?: boolean; columnSpan?: number; hasVisibilityRules?: boolean; sharedFieldRef?: string; owner?: string; initialsPlace?: boolean }>),
     [definition.components]
   );
   const viewerLiveValues = useMemo<FsLiveValues>(
@@ -22499,7 +22635,7 @@ function FormStudioBuilderMain(
                 <div className="rjsf-builder__help">
                   {" "}
                   Drag ::: to reorder. Drag a field's right edge to resize it
-                  (third, half or full). Drag section corner grips to resize
+                  (third, half, two thirds, five sixths or full). Drag section corner grips to resize
                   section columns.{" "}
                 </div>{" "}
                 <FsInlineTextContext.Provider value={inlineTextValue}>
