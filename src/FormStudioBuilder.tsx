@@ -51,6 +51,8 @@ import {
   SigningPropertiesPanel,
   TurnHost,
   canHaveOwner,
+  clearTurnTap,
+  setAnswerWritePending,
   checkSigning,
   isSignerPlace,
   newPlaceProps,
@@ -16490,9 +16492,22 @@ function FormStudioBuilderMain(
   const placingForRef = useRef<string>(placingFor);
   placingForRef.current = placingFor;
   // What the places read (fill form, previews, designer canvas).
+  // 0.24.0: on a page that runs the signer's own turn, an open box of that
+  // signer in the fill form can be tapped to continue to signing.
+  const fillTurnKind =
+    props.viewMode === "viewer" &&
+    props.turnFor &&
+    props.turnFor !== "none" &&
+    props.turnStart !== "trigger"
+      ? props.turnFor
+      : "";
   const signingContextValue = useMemo(
-    () => ({ tokens: tokenContext, signers: formSigners }),
-    [tokenContext, formSigners]
+    () => ({
+      tokens: tokenContext,
+      signers: formSigners,
+      turnKind: fillTurnKind
+    }),
+    [tokenContext, formSigners, fillTurnKind]
   );
   // "Filled in by" a signer (0.16.0): this instance's questions that a signer
   // fills in during their turn, for the turn bar (which may run in another
@@ -16728,6 +16743,21 @@ function FormStudioBuilderMain(
     setJsonDefinitionDraft(JSON.stringify(definition, null, 2));
     setJsonDataDraft(JSON.stringify(formData, null, 2));
   }, [builderTab, definition, formData]);
+  // 0.24.1: an answer write that the attribute does not show yet (a tap on a
+  // signing box waits for it before it presses Continue).
+  const markAnswerWrite = useCallback(
+    (attr: EditableValue<string> | undefined, nextJson: string): void => {
+      if (
+        attr &&
+        !attr.readOnly &&
+        attr.status === "available" &&
+        attr.value !== nextJson
+      ) {
+        setAnswerWritePending(instanceIdPrefix, true);
+      }
+    },
+    [instanceIdPrefix]
+  );
   const persist = useCallback(
     (
       rawNextDefinition: FormDefinition,
@@ -16811,6 +16841,7 @@ function FormStudioBuilderMain(
         null,
         2
       );
+      markAnswerWrite(source?.formDataAttr, nextDataJson);
       writeAttribute(source?.formDataAttr, nextDataJson);
       if (source?.formDataAttr) {
         lastIncomingFormDataValueRef.current = nextDataJson;
@@ -16820,6 +16851,7 @@ function FormStudioBuilderMain(
       }
     },
     [
+      markAnswerWrite,
       source?.formDefinitionAttr,
       source?.formTitleAttr,
       source?.formDescriptionAttr,
@@ -16853,6 +16885,7 @@ function FormStudioBuilderMain(
         null,
         2
       );
+      markAnswerWrite(source?.formDataAttr, nextDataJson);
       writeAttribute(source?.formDataAttr, nextDataJson);
       if (source?.formDataAttr) {
         lastIncomingFormDataValueRef.current = nextDataJson;
@@ -16864,8 +16897,21 @@ function FormStudioBuilderMain(
     [
       source?.formDataAttr,
       source?.formDefinitionAttr?.status,
-      source?.onChangeAction
+      source?.onChangeAction,
+      markAnswerWrite
     ]
+  );
+  // 0.24.1: the write has arrived once the attribute shows it (or the server
+  // sent other answers, which the hydration above has taken over).
+  const incomingAnswersValue = source?.formDataAttr?.value || "";
+  useEffect(() => {
+    if (incomingAnswersValue === lastIncomingFormDataValueRef.current) {
+      setAnswerWritePending(instanceIdPrefix, false);
+    }
+  }, [incomingAnswersValue, instanceIdPrefix]);
+  useEffect(
+    () => () => setAnswerWritePending(instanceIdPrefix, false),
+    [instanceIdPrefix]
   );
   const pushUndoSnapshot = useCallback(
     (
@@ -20963,6 +21009,13 @@ function FormStudioBuilderMain(
     // Only when the page turns the flag on, not on every answer.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [showMissingRequired]);
+  // 0.24.0: Continue was refused (required answers are missing): a box that
+  // was tapped to continue is forgotten, so no later turn starts on it.
+  useEffect(() => {
+    if (showMissingRequired) {
+      clearTurnTap();
+    }
+  }, [showMissingRequired]);
   const stackedPreview = isViewer && props.previewAnswerLayout === "stacked";
   const shownPreviewBodyHtml = useMemo(
     () =>
@@ -21768,11 +21821,6 @@ function FormStudioBuilderMain(
               : ""
           }${stackedPreview ? " rjsf-builder__document-preview--stacked" : ""}`}
         >
-          {props.previewFlow === "continuous" && definition.title ? (
-            <div className="rjsf-builder__document-preview-heading">
-              {definition.title}
-            </div>
-          ) : null}
           {hasMeaningfulHtml(documentPreviewBodyHtml) ? (
             <div
               className="rjsf-builder__document-preview-body"

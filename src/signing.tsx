@@ -291,6 +291,10 @@ export interface SigningContextValue {
   tokens: Record<string, string>;
   /** Designer: the form's signers (null = no signers source bound). */
   signers: SignerRef[] | null;
+  /** 0.24.0, viewer fill form of a page that runs the signer's own turn
+   *  (turnFor set, turnStart auto): the kind of signer whose open signature and
+   *  initials places can be tapped to continue to signing. "" / absent = none. */
+  turnKind?: string;
 }
 
 export const FsSigningContext = createContext<SigningContextValue>({
@@ -506,16 +510,330 @@ export function renderPlaceHtml(
   );
 }
 
+/* ---- 0.24.0: a tap on a signing box in the answer step is "Continue" ----
+   The page's Continue button carries the class fs-turn-autostart. While that
+   button is on the page (shown, not disabled), an open signature or initials
+   place of the signer the page guides is a button in the fill form: it notes
+   which box was tapped (window.__olariTurnTap), and presses Continue. When the
+   server has taken the answers the turn starts and signs that box first
+   (TurnRunner). A refused Continue (required answers missing) starts no turn;
+   the note is dropped (clearTurnTap, and it is only good for a short while). */
+const TAP_STORE = "__olariTurnTap";
+const TURN_TAP_MS = 20 * 1000;
+const AUTO_START_SELECTOR = ".fs-turn-autostart";
+/** Class of the page button that reopens the answers ("Edit answers"). */
+const UNLOCK_SELECTOR = ".fs-turn-unlock";
+interface TurnTap {
+  cid: string;
+  signer: string;
+  part: string;
+  no: number;
+  at: number;
+}
+function readTurnTap(): TurnTap | null {
+  if (typeof window === "undefined") {
+    return null;
+  }
+  const kept = (window as unknown as Record<string, TurnTap | null | undefined>)[
+    TAP_STORE
+  ];
+  return kept && typeof kept === "object" && kept.cid ? kept : null;
+}
+/** Forget the box that was tapped in the answer step. */
+export function clearTurnTap(): void {
+  if (typeof window !== "undefined") {
+    (window as unknown as Record<string, unknown>)[TAP_STORE] = null;
+  }
+}
+function writeTurnTap(tap: TurnTap): void {
+  if (typeof window !== "undefined") {
+    (window as unknown as Record<string, unknown>)[TAP_STORE] = tap;
+  }
+}
+function isDisabledElement(element: HTMLElement): boolean {
+  return (
+    (element as HTMLButtonElement).disabled === true ||
+    element.hasAttribute("disabled") ||
+    element.getAttribute("aria-disabled") === "true"
+  );
+}
+/** The element to press for a page hook: the element with the class when it is
+ *  a button or link itself, else the first one inside it. */
+function pressableOf(element: HTMLElement): HTMLElement {
+  if (element.matches("button, a, [role='button'], input")) {
+    return element;
+  }
+  return (
+    element.querySelector<HTMLElement>("button, a, [role='button']") || element
+  );
+}
+function pageButton(selector: string, mustShow: boolean): HTMLElement | null {
+  if (typeof document === "undefined") {
+    return null;
+  }
+  const found = Array.from(document.querySelectorAll<HTMLElement>(selector));
+  for (const item of found) {
+    const button = pressableOf(item);
+    if (isDisabledElement(button) || isDisabledElement(item)) {
+      continue;
+    }
+    if (mustShow && button.getClientRects().length === 0) {
+      continue;
+    }
+    return button;
+  }
+  return null;
+}
+/** The page's Continue button: on the page, shown and not disabled. */
+function autoStartButton(): HTMLElement | null {
+  return pageButton(AUTO_START_SELECTOR, true);
+}
+/** The page's "reopen the answers" button: on the page and not disabled (it
+ *  may be hidden by the theme; the turn bar presses it). */
+function unlockButton(): HTMLElement | null {
+  return pageButton(UNLOCK_SELECTOR, false);
+}
+
+/* Is the Continue button there? Watched only while a fill form shows a place
+   that could be tapped (one observer for the page, one look per frame). */
+let autoStartSeen = false;
+let autoStartFrame = 0;
+let autoStartObserver: MutationObserver | null = null;
+const autoStartListeners = new Set<() => void>();
+function checkAutoStart(): void {
+  autoStartFrame = 0;
+  const next = autoStartButton() !== null;
+  if (next !== autoStartSeen) {
+    autoStartSeen = next;
+    autoStartListeners.forEach((listener) => listener());
+  }
+}
+function subscribeAutoStart(listener: () => void): () => void {
+  autoStartListeners.add(listener);
+  if (!autoStartObserver && typeof document !== "undefined" && document.body) {
+    autoStartObserver = new MutationObserver(() => {
+      if (!autoStartFrame) {
+        autoStartFrame = window.requestAnimationFrame(checkAutoStart);
+      }
+    });
+    autoStartObserver.observe(document.body, {
+      childList: true,
+      subtree: true,
+      attributes: true,
+      attributeFilter: ["disabled", "aria-disabled"]
+    });
+    autoStartSeen = autoStartButton() !== null;
+  }
+  return () => {
+    autoStartListeners.delete(listener);
+    if (autoStartListeners.size === 0 && autoStartObserver) {
+      autoStartObserver.disconnect();
+      autoStartObserver = null;
+      if (autoStartFrame) {
+        window.cancelAnimationFrame(autoStartFrame);
+        autoStartFrame = 0;
+      }
+      autoStartSeen = false;
+    }
+  };
+}
+function subscribeNothing(): () => void {
+  return () => undefined;
+}
+function readAutoStartSeen(): boolean {
+  return autoStartSeen;
+}
+function readNever(): boolean {
+  return false;
+}
+
+/** A signature or initials place somebody can still sign (no drawing in it,
+ *  its line not signed or waived, not signing style Simple). */
+function isOpenInkPlace(
+  spec: PlaceSpec,
+  tokens: Record<string, string> | null | undefined
+): boolean {
+  if (spec.part !== "signature" && spec.part !== "initials") {
+    return false;
+  }
+  const values = tokens || {};
+  const state = signingStateOf(values);
+  if (state.paper) {
+    return false;
+  }
+  const key = placeKeyOf(spec);
+  const value =
+    spec.part === "initials"
+      ? values[key] || values[`${spec.signer}.initials`] || ""
+      : values[key] || "";
+  if (isImageValue(value)) {
+    return false;
+  }
+  // 0.24.1: a draft whose answers were reopened ("Edit answers") still has
+  // its signer rows, open and with no turn. That is not a finished document
+  // (emptyPlaceReason would say "Not signed"): the box can be signed as soon
+  // as the answers are sent again. Only a signer the document has no row for,
+  // or a row that is signed or waived, cannot.
+  const line = state.lineByKey[spec.signer];
+  if (line) {
+    return line.status === "open";
+  }
+  return state.lines.length === 0;
+}
+
+/* 0.24.1: answers on their way into the page's data. The fill form writes its
+   answers to the Mendix attribute on every change; an instance is listed here
+   from that write until the attribute shows the written value. A tap on a
+   signing box presses Continue only when none is listed. */
+const pendingAnswerWrites = new Set<string>();
+export function setAnswerWritePending(instance: string, pending: boolean): void {
+  if (pending) {
+    pendingAnswerWrites.add(instance);
+  } else {
+    pendingAnswerWrites.delete(instance);
+  }
+}
+const ANSWER_WRITE_WAIT_MS = 2500;
+
+/* one press of Continue per tap: a second tap while the first is on its way
+   does nothing (the page also disables its button while its action runs) */
+let tapClickTimer = 0;
+function requestTurnStart(spec: PlaceSpec): void {
+  if (tapClickTimer || !autoStartButton()) {
+    return;
+  }
+  const before = readTurnTap();
+  if (before && Date.now() - before.at < 1500) {
+    return;
+  }
+  writeTurnTap({
+    cid: spec.cid,
+    signer: spec.signer,
+    part: spec.part,
+    no: spec.placeNo || 0,
+    at: Date.now()
+  });
+  // an answer still being typed is committed first: the tapped box takes no
+  // focus, and a click from code moves none
+  const focused = document.activeElement as HTMLElement | null;
+  if (focused && focused !== document.body && focused.blur) {
+    focused.blur();
+  }
+  // ... and Continue is pressed once every answer written by a fill form on
+  // the page has arrived in the page's data (0.24.1; it was a fixed 60 ms)
+  const asked = Date.now();
+  const press = (): void => {
+    if (
+      pendingAnswerWrites.size > 0 &&
+      Date.now() - asked < ANSWER_WRITE_WAIT_MS
+    ) {
+      tapClickTimer = window.setTimeout(press, 30);
+      return;
+    }
+    tapClickTimer = 0;
+    const button = autoStartButton();
+    const noted = readTurnTap();
+    if (!button || !noted) {
+      clearTurnTap();
+      return;
+    }
+    // the 20 seconds count from the press
+    writeTurnTap({ ...noted, at: Date.now() });
+    button.click();
+  };
+  // first look after the blur's own change (if any) has been handled
+  tapClickTimer = window.setTimeout(press, 30);
+}
+
+const TURN_SLOT_HTML = '<span class="fs-place__turn"></span>';
+
 /** A place inside the fill form (RJSF widget body). */
 export function SignerPlaceField(props: { spec: PlaceSpec }): ReactElement {
   const signing = useContext(FsSigningContext);
-  const html = useMemo(
-    () => renderPlaceHtml(props.spec, signing.tokens),
-    [props.spec, signing.tokens]
+  const { spec } = props;
+  const turnKind = signing.turnKind || "";
+  // 0.24.0: an open box of the signer this page guides can be tapped to
+  // continue to signing, while the page's Continue button is there
+  const candidate = useMemo(
+    () =>
+      turnKind !== "" &&
+      signerKindOfKey(spec.signer) === turnKind &&
+      isOpenInkPlace(spec, signing.tokens),
+    [turnKind, spec, signing.tokens]
   );
+  const hasContinue = useSyncExternalStore(
+    candidate ? subscribeAutoStart : subscribeNothing,
+    candidate ? readAutoStartSeen : readNever,
+    readNever
+  );
+  const turnOwner = useSyncExternalStore(subscribeHosts, firstHost, firstHost);
+  const tappable = candidate && hasContinue && turnOwner === 0;
+  const tapText = spec.part === "initials" ? "Tap to initial" : "Tap to sign";
+  // 0.24.2: the same for every other place of a line that is still open (a
+  // date, printed name or title, another signer's box) in the fill form of a
+  // page that runs the signer's own turn, while no line has a turn: that is
+  // the answer step of reopened answers, not a finished document. A place of
+  // a line that is signed or waived keeps its own look.
+  const draftLook = useMemo(() => {
+    if (turnKind === "") {
+      return false;
+    }
+    const state = signingStateOf(signing.tokens);
+    const line = state.lineByKey[spec.signer];
+    return (
+      !state.paper &&
+      Boolean(line) &&
+      line.status === "open" &&
+      !state.lines.some((item) => item.status === "open" && item.turn)
+    );
+  }, [turnKind, spec.signer, signing.tokens]);
+  const html = useMemo(() => {
+    // 0.24.1: a box that can be tapped is drawn as on a draft never sent (its
+    // prompt, no "Not signed"): the signer rows of reopened answers have no
+    // turn, which otherwise reads as a document nobody can sign any more
+    const base = renderPlaceHtml(
+      spec,
+      tappable || draftLook
+        ? { ...signing.tokens, __lines: "" }
+        : signing.tokens
+    );
+    // the turn's own "Tap to sign" mark, in the fill form only (never stored)
+    return tappable
+      ? base.replace(
+          TURN_SLOT_HTML,
+          `<span class="fs-place__turn" data-turn="todo" data-fs-pretap=""><span>${tapText}</span></span>`
+        )
+      : base;
+  }, [spec, signing.tokens, tappable, draftLook, tapText]);
+  if (!tappable) {
+    return (
+      <div
+        className="fs-place-host"
+        // eslint-disable-next-line react/no-danger
+        dangerouslySetInnerHTML={{ __html: html }}
+      />
+    );
+  }
+  const caption = spec.label.trim() || defaultPlaceLabel(spec.part, spec.signer);
   return (
     <div
-      className="fs-place-host"
+      className="fs-place-host fs-place-host--tap"
+      role="button"
+      tabIndex={0}
+      aria-label={`${tapText}: ${caption}`}
+      data-fs-tap={spec.part}
+      onClick={(event) => {
+        event.preventDefault();
+        requestTurnStart(spec);
+      }}
+      onKeyDown={(event) => {
+        if (event.key === "Enter" || event.key === " " || event.key === "Spacebar") {
+          event.preventDefault();
+          if (!event.repeat) {
+            requestTurnStart(spec);
+          }
+        }
+      }}
       // eslint-disable-next-line react/no-danger
       dangerouslySetInnerHTML={{ __html: html }}
     />
@@ -1296,6 +1614,11 @@ if (typeof document !== "undefined") {
       const target = event.target as HTMLElement | null;
       if (target && target.closest && target.closest(".fs-turn-autostart")) {
         lastAutoStartAt = Date.now();
+        if (event.isTrusted) {
+          // Continue pressed by hand: no box was tapped for this one (the
+          // widget's own press, after a tap on a box, is not trusted)
+          clearTurnTap();
+        }
       }
     },
     true
@@ -1375,9 +1698,18 @@ function TurnRunner(props: {
   const [stops, setStops] = useState<TurnStop[]>(() => scanStops(line.key));
   const stopsRef = useRef(stops);
   stopsRef.current = stops;
-  const [phase, setPhase] = useState<"idle" | "draw" | "walk" | "sending">(
-    direct ? "walk" : "idle"
+  const [phase, setPhase] = useState<
+    "idle" | "draw" | "walk" | "sending" | "leaving"
+  >(direct ? "walk" : "idle");
+  /* 0.24.0: the drawing of this sitting has been looked up (a box tapped in
+     the answer step is signed only after that, or it would ask to draw again) */
+  const [inkReady, setInkReady] = useState(!direct);
+  /* 0.24.0: the page has a "reopen the answers" button (class fs-turn-unlock) */
+  const [unlockOffered, setUnlockOffered] = useState<boolean>(
+    () => unlockButton() !== null
   );
+  const leaveTimer = useRef(0);
+  const tapTaken = useRef(false);
   /* the signer asked to draw again instead of using the drawing of this sitting */
   const [redraw, setRedraw] = useState(false);
   /* the place whose tap asked for the drawing (null = none, -1 = redraw only) */
@@ -1441,6 +1773,7 @@ function TurnRunner(props: {
     }
     const before = recallInk(inkOwner);
     if (!before) {
+      setInkReady(true);
       return undefined;
     }
     let alive = true;
@@ -1455,6 +1788,7 @@ function TurnRunner(props: {
       if (alive) {
         setSignatureInk(nextSignatureInk);
         setInitialsInk(nextInitialsInk);
+        setInkReady(true);
       }
     });
     return () => {
@@ -1470,6 +1804,7 @@ function TurnRunner(props: {
       if (!sameStops(stopsRef.current, next)) {
         setStops(next);
       }
+      setUnlockOffered(unlockButton() !== null);
     };
     let quiet = 0;
     const schedule = (): void => {
@@ -1539,7 +1874,7 @@ function TurnRunner(props: {
     document.body.classList.toggle(BODY_CLASS_ON, offered);
     document.body.classList.toggle(
       BODY_CLASS_WALK,
-      offered && (phase === "walk" || phase === "sending")
+      offered && (phase === "walk" || phase === "sending" || phase === "leaving")
     );
     return () => {
       document.body.classList.remove(BODY_CLASS_ON);
@@ -1575,7 +1910,11 @@ function TurnRunner(props: {
     if (!direct) {
       return undefined;
     }
-    const walking = phase === "walk" || phase === "sending" || phase === "draw";
+    const walking =
+      phase === "walk" ||
+      phase === "sending" ||
+      phase === "leaving" ||
+      phase === "draw";
     const next: Record<string, HTMLElement> = {};
     for (const stop of stops) {
       const row = stop.element;
@@ -1647,7 +1986,8 @@ function TurnRunner(props: {
 
   /* show the turn on the questions: the current one is outlined */
   useEffect(() => {
-    const walking = phase === "walk" || phase === "sending";
+    const walking =
+      phase === "walk" || phase === "sending" || phase === "leaving";
     stops.forEach((stop, stopIndex) => {
       if (stop.kind !== "fill" || !stop.element) {
         return;
@@ -1666,7 +2006,8 @@ function TurnRunner(props: {
 
   /* show the turn on the places themselves */
   useEffect(() => {
-    const walking = phase === "walk" || phase === "sending";
+    const walking =
+      phase === "walk" || phase === "sending" || phase === "leaving";
     stops.forEach((stop, stopIndex) => {
       if (stop.kind === "fill" || !stop.element) {
         return;
@@ -1868,6 +2209,121 @@ function TurnRunner(props: {
     document.addEventListener("click", onClick, true);
     return () => document.removeEventListener("click", onClick, true);
   }, [phase, tap, goTo, direct, signAt]);
+
+  /* 0.24.0: the box that was tapped in the answer step (it pressed Continue)
+     is the first one signed. Taken once, and only when it is fresh; a turn
+     that starts for any other reason drops it. */
+  useEffect(() => {
+    if (!direct || tapTaken.current || !inkReady) {
+      return;
+    }
+    const noted = readTurnTap();
+    if (!noted) {
+      if (stops.length > 0 || settled) {
+        tapTaken.current = true;
+      }
+      return;
+    }
+    const fresh =
+      Date.now() - noted.at < TURN_TAP_MS && noted.signer === line.key;
+    const at = fresh
+      ? stops.findIndex(
+          (stop) =>
+            stop.kind !== "fill" &&
+            Boolean(stop.element) &&
+            (stop.element as HTMLElement).getAttribute("data-fs-cid") ===
+              noted.cid
+        )
+      : -1;
+    if (at < 0) {
+      // not on the page (yet): wait for the page to finish building, then
+      // give up
+      if (!fresh || settled) {
+        tapTaken.current = true;
+        clearTurnTap();
+      }
+      return;
+    }
+    if (phase !== "walk") {
+      return;
+    }
+    tapTaken.current = true;
+    clearTurnTap();
+    reveal(at);
+    signAt(at);
+  }, [direct, inkReady, stops, settled, phase, line.key, reveal, signAt]);
+
+  /* 0.24.0, "Edit answers": everything of this turn is dropped (the boxes
+     tapped, the signer's own answers, a drawing made in this turn; a drawing
+     kept from an earlier document of the sitting stays) and the page's
+     fs-turn-unlock button is pressed. The server puts the document back to
+     its answer step, which ends this turn. */
+  useEffect(
+    () => () => {
+      window.clearTimeout(leaveTimer.current);
+    },
+    []
+  );
+  const unlock = (): void => {
+    const button = unlockButton();
+    if (!button || phase !== "walk") {
+      setUnlockOffered(button !== null);
+      return;
+    }
+    clearTurnTap();
+    tapTaken.current = true;
+    setMessage(null);
+    setPendingTap(null);
+    setRedraw(false);
+    setDone({});
+    setFills({});
+    setIndex(0);
+    setUseTyped(false);
+    setTypedName("");
+    padBackup.current = null;
+    const kept = recallInk(inkOwner);
+    setSignature(kept ? kept.signature : "");
+    setInitials(kept ? kept.initials || "" : "");
+    setSignatureInk("");
+    setInitialsInk("");
+    if (kept) {
+      Promise.all([
+        cropInkDataUrl(kept.signature),
+        kept.initials ? cropInkDataUrl(kept.initials) : Promise.resolve("")
+      ]).then(([nextSignatureInk, nextInitialsInk]) => {
+        setSignatureInk(nextSignatureInk);
+        setInitialsInk(nextInitialsInk);
+      });
+    }
+    setPhase("leaving");
+    button.click();
+    // the server reopens the answers and this turn ends; if it does not, the
+    // turn opens again
+    window.clearTimeout(leaveTimer.current);
+    leaveTimer.current = window.setTimeout(() => {
+      setPhase((current) => {
+        if (current === "leaving") {
+          setMessage(
+            "Your answers could not be opened. Please try again, or ask a staff member for help."
+          );
+          return "walk";
+        }
+        return current;
+      });
+    }, 15000);
+  };
+  const unlockControl =
+    direct && unlockOffered ? (
+      <button
+        type="button"
+        className="fs-turn__btn fs-turn__btn--quiet fs-turn__btn--unlock"
+        data-fs-turn-unlock=""
+        disabled={phase !== "walk"}
+        onClick={unlock}
+      >
+        Edit answers
+      </button>
+    ) : null;
 
   const finish = (): void => {
     if (missing.length > 0) {
@@ -2285,6 +2741,8 @@ function TurnRunner(props: {
   }
 
   const sending = phase === "sending";
+  const leaving = phase === "leaving";
+  const busy = sending || leaving;
   if (whole) {
     // the one signature for the document: the bar opens the small window
     return createPortal(
@@ -2295,16 +2753,19 @@ function TurnRunner(props: {
             className={`fs-turn__hint${message ? " is-warning" : ""}`}
             role="status"
           >
-            {sending
+            {leaving
+              ? "Opening your answers…"
+              : sending
               ? "Saving your signature…"
               : message || "Read the document, then tap Sign."}
           </span>
         </div>
         <div className="fs-turn__bar-btns">
+          {unlockControl}
           <button
             type="button"
             className="fs-turn__btn fs-turn__btn--primary"
-            disabled={sending}
+            disabled={busy}
             onClick={() => {
               setMessage(null);
               setRedraw(false);
@@ -2419,7 +2880,7 @@ function TurnRunner(props: {
                   <FillControl
                     question={item.question}
                     value={fillOf(item)}
-                    disabled={sending}
+                    disabled={busy}
                     onChange={(next) => {
                       setMessage(null);
                       setFills((current) => ({ ...current, [item.uid]: next }));
@@ -2460,7 +2921,9 @@ function TurnRunner(props: {
               className={`fs-turn__hint${message ? " is-warning" : ""}`}
               role="status"
             >
-              {sending
+              {leaving
+                ? "Opening your answers…"
+                : sending
                 ? noSignature
                   ? "Saving your initials…"
                   : "Saving your signature…"
@@ -2473,7 +2936,7 @@ function TurnRunner(props: {
                 key={stop.uid}
                 question={stop.question}
                 value={fillOf(stop)}
-                disabled={sending}
+                disabled={busy}
                 onChange={(next) => {
                   setMessage(null);
                   setFills((current) => ({ ...current, [stop.uid]: next }));
@@ -2482,13 +2945,14 @@ function TurnRunner(props: {
             </div>
           ) : null}
           <div className="fs-turn__bar-btns">
+            {unlockControl}
             {direct ? (
               index === 0 ? (
                 (noSignature ? initialsInk : signatureInk) ? (
                   <button
                     type="button"
                     className="fs-turn__btn fs-turn__btn--quiet"
-                    disabled={sending}
+                    disabled={busy}
                     onClick={() => {
                       setMessage(null);
                       // a new drawing starts on empty pads (0.22.0: the old
@@ -2508,7 +2972,7 @@ function TurnRunner(props: {
                 <button
                   type="button"
                   className="fs-turn__btn"
-                  disabled={sending}
+                  disabled={busy}
                   onClick={() => goTo(index - 1)}
                 >
                   Back
@@ -2518,7 +2982,7 @@ function TurnRunner(props: {
               <button
                 type="button"
                 className="fs-turn__btn"
-                disabled={sending}
+                disabled={busy}
                 onClick={() =>
                   index === 0 ? setPhase("draw") : goTo(index - 1)
                 }
@@ -2530,7 +2994,7 @@ function TurnRunner(props: {
               <button
                 type="button"
                 className="fs-turn__btn"
-                disabled={sending}
+                disabled={busy}
                 onClick={forward}
               >
                 {!direct && isLast ? "Finish" : "Skip"}
@@ -2539,7 +3003,7 @@ function TurnRunner(props: {
             <button
               type="button"
               className="fs-turn__btn fs-turn__btn--primary"
-              disabled={sending}
+              disabled={busy}
               onClick={() => (needsAct ? act() : forward())}
             >
               {needsAct

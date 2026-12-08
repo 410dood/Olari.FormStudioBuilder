@@ -3993,16 +3993,6 @@ input.rjsf-builder__num-stepper-input::-webkit-inner-spin-button {
   padding: 0 0 18px;
 }
 
-.rjsf-builder__document-preview-heading {
-  max-width: 820px;
-  margin: 22px auto 10px;
-  font-size: 21px;
-  font-weight: 700;
-  color: var(--rb-text);
-  border-bottom: 2px solid var(--rb-border);
-  padding-bottom: 6px;
-}
-
 .rjsf-builder__document-preview--continuous .rjsf-builder__document-preview-empty {
   padding: 8px 0 16px;
   text-align: left;
@@ -5819,6 +5809,16 @@ details.rjsf-builder__group[open] .rjsf-builder__group-chev { transform: rotate(
 @media (prefers-reduced-motion: reduce) {
   .fs-place__turn[data-turn="current"] { animation: none; }
 }
+
+/* 0.24.0: in the answer step an open box of the signer the page guides is a
+   button (it presses the page's Continue and is signed first). It carries the
+   turn's own "Tap to sign" mark; only the focus ring is new. */
+.fs-place-host--tap { cursor: pointer; outline: none; -webkit-tap-highlight-color: transparent; }
+.fs-place-host--tap:focus-visible .fs-place__turn[data-turn] {
+  outline: 2px solid var(--fs-signer, #0b7a6e);
+  outline-offset: 2px;
+}
+.fs-place-host--tap:hover .fs-place__turn[data-turn] span { text-decoration: underline; }
 
 /* 0.23.0: a place and what the designer put beside it in the same row print
    side by side (resolveDocumentOutputHtml > joinOutputSignRows). Each cell
