@@ -1,3 +1,82 @@
+## 0.28.0 (the form saves its own answers)
+Follow-up to 0.27.5: the workaround for late save replies is gone; the form now owns saving (src/answerSaver.ts).
+- NEW (viewer): with On change and the new "Last saved" attribute set, the form saves itself: one save at a time, after 1.5 s without typing (5 s at most). A save counts only when the "Last saved" date has moved; otherwise it is sent again, also right after the connection is back.
+- NEW (viewer): after two failed saves in a row the form says "Not saved yet" until the answers are stored; the browser asks before a page with unsaved answers is closed.
+- REMOVED: the list of own earlier writes and the 2-minute guard of 0.27.5. Pages no longer need an Events widget for the form (PDF forms still do).
+- FIX (viewer): after Unlock with the staff questions open, the questions looked editable but could not be clicked until the page was reloaded.
+- Widget XML change: new attribute property savedAtAttr (Last saved).
+
+## 0.27.5 (typing on a slow computer no longer stops the form or drops text)
+THP production, 12/15: "Minified React error #185" in the CCA. When keys queued up on a slow or frozen page, React counted the follow-up renders of all those keys as one endless chain (limit 50; each key added 3), stopped the form and text was lost.
+- FIX (fill form): a key renders the form only. The answers go to the widget and to Mendix once, at the next free moment, and at once on a click, on leaving a field and when the page or form closes.
+- FIX (fill form): the collapsed-sections effect ran after every render; it now runs only when the sections change.
+- FIX (fill form): an earlier write of our own that arrives late is no longer taken for server data (it put old text back); a page refresh in the same moment as a key no longer undoes the key; a change undone at once is still written.
+- FIX (fill form): typing on while a save was on its way lost the newer text on slow internet: the save response put the older text back. The form now keeps the newer text and writes it again.
+- FIX (designer preview): the same error closed the whole designer when someone typed in Preview on a frozen page; the answers are now handed on the same way.
+- FIX (error log): widgetVersion comes from package.json (it said 0.8.4 since October); 8 stack lines instead of 4.
+- No widget XML change.
+
+## 0.27.4 (Check warns when own wording is empty)
+Bill, 12/15: a field on "My own wording" with the text cleared does not print at all, and Check said nothing.
+- NEW (designer, Check): warning "Its own wording is empty, so this field does not print on the document.", with "Use Standard wording" under it (sets How this prints back to Standard). Not for text blocks, built-in grids, or fields with per-answer texts. Save is still never blocked by Check.
+- No widget XML change.
+
+## 0.27.3 (own wording without the colon is kept)
+Heather, OLA-2146 #2: in "My own wording" she took the colon out after the question, saved and published; on reopening the field showed Standard again and the document still printed "?:". The wording was saved, but "label, then the answer" was read as the standard row with or without the colon. Reproduced on the local SBIRT draft before the fix.
+- FIX (designer): label and answer on one line with no colon stays "My own wording" when the field is opened again.
+- FIX (document, PDF, preview): that field prints as the same question/answer row as its neighbours (same line, same dash when unanswered), without the colon. Fields on Standard, wordings that keep the colon and imported "answer on the next line" templates print as before.
+- No widget XML change.
+
+## 0.27.2 (the answer stays beside the question, whatever the label length)
+Bill, 12/15: on a filled SBIRT, "Have you ever gotten religious help for using?" (46 characters) printed its Yes under the question and "Have you ever been arrested because of using?" (45) printed it beside. The empty Printed output preview showed every row beside, so the author could not see it coming.
+- FIX (document, PDF, preview): the 45-character label rule is gone. In "Answer beside the question" the answer follows the label; a long label wraps inside its column (up to 60% of the row). The answer still goes under the label when the answer itself is long (over 140 characters or more than one line) or the field is set to "Answer under the question".
+- No widget XML change.
+
+## 0.27.1 (a grid title that repeats the section title is left out)
+Bill, 12/14, OLA-2139: a built-in grid printed its own title row right under a section title with the same words ("Assessment / Diagnoses" twice).
+- FIX (document and PDF): the grid's title row is not printed when it is the same as the section title printed above it. If the section title is switched off or the two differ, the grid title prints as before.
+- No widget XML change.
+
+## 0.27.0 (a section can leave its title off the document)
+Bill, 12/14, after OLA-2139: every section title prints since 0.26.0, so a section named like its template printed the same words twice ("Discharge Summary" under "Discharge Summary").
+- NEW (designer, Section settings): "Print section title on the document", on for every section. Off: that section's title is not printed on the document or the PDF; the form on screen still shows it. Output settings > Section titles > "Do not print" still turns all of them off. Stored on the section's fields as `sectionTitleHidden` (like "Allow user to hide/show this section"); templates without it print as before.
+- NEW (designer, Check): a section whose title is the same as the template title is a warning ("... repeats the template title, so the document prints it twice."), with "Don't print this section title" under it. Only when section titles print. Nothing is left out without the author choosing it. Save is still never blocked by Check.
+- No widget XML change.
+
+## 0.26.0 (answer right after the label; section titles all print; Template settings)
+Heather, OLA-2139 Document Feedback 12/11.
+- CHANGE (document and PDF, "Beside the question"): the answer starts right after the label and its colon ("Referrals Made: Left on Own Accord"). It sat in a fixed column a third of the way across the page, far from a short label. The same for a field set to "Beside the question" on a template with another placement. Long answers still drop under the label; matrix rows are unchanged.
+- FIX (section titles): with "Section titles: Print as headings", a section whose title is the same as the template title was left out, so one section printed its title and the next did not. Every section title prints now. Still left out: the title of a section that holds only a built-in grid with the same label (the label prints).
+- CHANGE (designer, Template settings): "Template title on the document" is in Template settings, under the template title. It is the page's own checkbox (`.fs-dsg-printtitle` in the same `.fs-designer` block): the widget shows its state and clicks it, and the page saves it as before. A page without that checkbox shows no box.
+- REMOVED (designer, Template settings): the "Template description" box. The description people see is the one on the template's Edit pop-up. A description already stored in a template is kept, and `{form_description}` still prints it.
+- No widget XML change.
+
+## 0.25.1 (CSS clean-up)
+Bill, 12/9 night: "Dead CSS" from the OLA-2131 report.
+- REMOVED: the CSS of the parts that went in 0.25.0: the mode tab strip (`.rjsf-builder__modes`, `.rjsf-builder__mode`), the Document Output workspace (`.rjsf-builder__document-output-*`) with its document style preview (`.rjsf-builder__output-style-row`, `-title`, `-preview`) and token preview (`.rjsf-builder__token-preview*`), and the full-width preview panel (`.rjsf-builder__panel--preview-full`, also taken out of 45 selector lists it shared with live selectors). 66 rules in all, 231 lines. Every other rule is unchanged and in the same order (checked selector by selector). Nothing changes on screen.
+- No widget XML change.
+
+## 0.25.0 (one section order everywhere; a copy prints its own answer; Output settings)
+Heather, OLA-2131 Document Feedback 12/9.
+- FIX (section order): after a section was moved in the designer (dragged, Up / Down, or its Section order), the document and the PDF showed the new order, but the section rail of the page still listed the sections in the order they were made, and "Jump to next required" went to the first empty question in that old order. Detox PIE Note with three shift sections: the document read 3rd, 1st, 2nd shift, the rail 3rd, 2nd, 1st, and with the 3rd shift filled in the jump went to the 2nd shift. One order is now used everywhere: the form on screen, the document output and the PDF, the rail and its counts, "Jump to next required", and the designer's Up / Down and drag. A section sits at the lowest Section order of its fields; a field without one counts as its place in the list; on a tie the section that comes first goes first. This was already the document and PDF rule. A scan of all 190 local template versions (88 published, 43 draft, 59 retired) found no form, document, PDF or rail order that changes. On 10 "ZZ" test templates, whose untitled fields print before the titled section but sit after it in the field list, "Jump to next required" now follows the document as well. Stored templates are not changed.
+- FIX (section rail): the rail list moves into the page's sections card when the page draws that card again, or draws it after the widget (the list stayed in the old card, or never showed). Same look, same page hook.
+- FIX (designer: a copy prints its own answer): Duplicate (Ctrl+D), Paste (Ctrl+V) and "Create fields" give the new field its own document wording, and so does a new Key. Every name the field prints under now names the field itself: `{key}`, `{key_label}`, a choice's `{key_value}`, a total's `{key_band}`, `{key_max}` and `{key_display}`, matrix rows and data grid columns, written `{x}`, `{%x%}` or `{!x!}`, in the wording and in every per-answer text. Formatting codes such as `{\b` stay, and names of other fields are left alone. Before, a copy of "Purpose of Contact" kept `{purpose_of_contact}` and printed the original's answer in the document and the PDF.
+- CHANGE: a copy made by Duplicate is not bound to the original's shared field, and neither is a pasted field when the template already has that shared field. A shared field is on a template once, under its own key ("Create fields" already worked this way).
+- NEW (designer, Check): a field whose own wording is just the label and answer of another field, as on a copy made before 0.25.0, is a warning: "Its document wording prints the answer of "<label>"." Under it, "Print its own answer" points the wording at the field's own label and answer, with the same bold and line breaks (or back to Standard when its type has no such answer). Undo takes it back. Wording that names another field inside a sentence is not flagged. None of the 4,345 fields of the 190 local template versions is flagged; a template copied the way Heather did it is. Save is still never blocked by Check.
+- CHANGE (designer): no Preview and Document Output tabs any more, and no tab strip. Preview is the canvas's own Preview, with "Preview as" Staff filling it in, Client, signing mode, or Printed output. While it shows, the toolbox and the properties are left out and the preview takes the whole width. Printed output is drawn as a page: a white sheet at its natural height on a light backdrop. The template's document settings moved to "Output settings ▾", next to "Template settings ▾": Answer placement, Spacing, Unanswered questions, Section titles, and "Show what does not print" (the muted notes where an item is left out; off at first). Opening it switches the canvas to Preview as Printed output, so each change shows at once. A field's own Document Output tab in its properties is unchanged.
+- CHANGE (designer): the raw template JSON is for Olari admins only. The widget puts a small "JSON" button in an element with class `fs-designer-admin` inside the same `.fs-designer` block, which the page renders for Olari admins only. Without that element there is no way into the JSON view. The button opens the JSON view and closes it again, and the view has "Back to the designer".
+- CHANGE (Spacing): Spacing now spreads the questions themselves. The space above and below each printed question row is 2 px with Compact (as before), 9 px with A little more (was 5) and 16 px with Spacious (was 9). Paragraphs, headings and a matrix's own rows keep their spacing. This is the document output on every page and in the PDF.
+- Page hooks, by class only: `.fs-designer-admin` (new, optional: the JSON entry), `.fs-designer-actions` and `.fs-doc-rail .fs-rail-card.fs-rail-sections` (else `.fs-doc-rail`) as before. New markup: `div.rjsf-builder-admin[data-fs-admin-tools] > button.rjsf-builder-admin__json[data-fs-json-entry][aria-pressed]`; the JSON view `div.rjsf-builder__json[data-fs-json-view]` with `button[data-fs-json-back]`; `button[data-fs-output-settings]` and its pop-up `[data-fs-output-settings-pop]` with `select[data-fs-output-setting="outputLayout|outputDensity|outputUnanswered|outputGroupTitles"]` and `input[data-fs-output-notes]`; `.rjsf-builder__print-page[data-fs-preview-print]`; `.rjsf-builder__layout--canvas-only`; Check `.rjsf-builder__rail-item--warning` and `button.rjsf-builder__rail-fix[data-fs-problem-fix="wordingOtherField"]`; the CSS variable `--fsdoc-row-gap` on `.fsdoc`. Gone: `.rjsf-builder__modes` with its Designer, JSON Editor, Preview and Document Output tabs, and the Document Output workspace (`.rjsf-builder__document-output-*`).
+- No widget XML change.
+
+## 0.24.4 (answers are fixed once the signer signs)
+Bill, dev stand-up 12/8 (Grievance Form on the client signing page): after the client had drawn the signature, the questions "Filled in by" that client could still be changed until Next was tapped.
+- CHANGE (the signer's own turn, `turnStart` = auto): from the first signature or initials box signed, the signer's own questions are disabled, in the document and in the bar. A tap on a signed box takes the signature back, as before; with no box signed the questions can be changed again. On a locked question the bar says "<label>: signed, so it can no longer be changed. To change it, tap your signature to take it back." ("initials" for an initials-only signer).
+- CHANGE: a tap on a box is refused while a required question of that signer has no answer: the turn goes to the question and says "Please answer this question before you sign." No drawing is asked for. Optional questions do not block; they are fixed as they stand.
+- A disabled answer keeps its dark text on a light grey field (`.fs-turn__input:disabled`).
+- The staff-started walk (`turnStart` = trigger) is unchanged: its questions come in document order, after boxes too.
+- No widget XML change.
+
 ## 0.24.3 (the page owns the template title)
 - REMOVED (viewer, document preview with `previewFlow` = continuous): the widget no longer prints the template title above each section's document output (`<div class="rjsf-builder__document-preview-heading">`), and its CSS is gone. The page prints the title itself and applies the template's "print title" setting; on the client signing page and the portal the widget copy showed the name a second time, and the PDF page hid it with CSS. Continuous still strips the card around each section. Section titles (`fsdoc-group`), the designer's print title and the PDF HTML title block are unchanged.
 - No widget XML change (the description of "Preview flow" still mentions the heading; it is text only and will be corrected with the next XML change).

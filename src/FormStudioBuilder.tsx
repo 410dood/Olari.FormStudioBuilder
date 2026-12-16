@@ -22,7 +22,7 @@ import {
   useRef,
   useState
 } from "react";
-import { createPortal } from "react-dom";
+import { createPortal, flushSync } from "react-dom";
 import type {
   ActionValue,
   DynamicValue,
@@ -39,6 +39,8 @@ import {
   getUiOptions
 } from "@rjsf/utils";
 import validator from "@rjsf/validator-ajv8";
+import { version as packageVersion } from "../package.json";
+import { AnswerSaver } from "./answerSaver";
 import {
   FsSigningContext,
   type OwnedQuestion,
@@ -182,7 +184,10 @@ function compareVisibilityNumbers(
 }
 type ConditionMode = "all" | "any";
 type ThemePreset = "clean" | "compact" | "contrast" | "mendix";
-type BuilderTab = "designer" | "json" | "preview" | "documentOutput";
+/** 0.25.0 (OLA-2131): the designer, or the raw JSON view (Olari admins only,
+ *  opened from the page's .fs-designer-admin host). Preview is the canvas's
+ *  Design | Preview; how the document prints is under Output settings. */
+type BuilderTab = "designer" | "json";
 type RightPanelTab = "properties" | "documentOutput" | "validation";
 type TokenPickerSource = "form" | "client" | "computed";
 type DropPlacement = "before" | "after";
@@ -193,6 +198,8 @@ type SectionSettingsUpdate = {
   sectionCollapsible?: boolean;
   sectionCollapsedByDefault?: boolean;
   sectionSwitchEnabled?: boolean;
+  /** 0.27.0: this section's title is not printed on the document. */
+  sectionTitleHidden?: boolean;
 };
 interface DataSourceItem {
   formDefinitionAttr?: EditableValue<string>;
@@ -215,6 +222,9 @@ interface DataSourceItem {
   sectionCountAttr?: EditableValue<Big>;
   completionPercentAttr?: EditableValue<Big>;
   onChangeAction?: ActionValue;
+  /** Changed date of the object that holds the answers. With it (and On change)
+      a form that is being filled in saves itself, see answerSaver.ts. */
+  savedAtAttr?: EditableValue<Date>;
   onSaveAction?: ActionValue;
   onExportPdfAction?: ActionValue;
   onManageSnippets?: ActionValue;
@@ -405,6 +415,8 @@ interface FormComponent {
    *  "time" / "datetime" absorb the former standalone field types. */
   dateCapture?: "time" | "datetime";
   sectionSwitchEnabled?: boolean;
+  /** 0.27.0: this section's title is not printed on the document. */
+  sectionTitleHidden?: boolean;
   multiSelect?: boolean;
   contentText?: string;
   options?: string[];
@@ -1594,33 +1606,58 @@ function resolveComponentSectionKey(component: {
 }): string {
   return clean(component.sectionId) || resolveSectionKey(component.section);
 }
-/** Components in the order the editor shows them: grouped by section, sections
- *  sorted by sectionOrder (array index for unsectioned components, mirroring the
- *  editor's default-section placement), ties by first appearance, and array
- *  order inside each section. The document output/PDF must follow this order,
- *  not the raw component array (fix 2026-09-04: system sections were printed
- *  wherever they sat in the array, splitting the main section in two). */
-function orderComponentsBySection<T extends FormComponent>(components: T[]): T[] {
+/** THE order of a template's section groups (OLA-2131 E2). Every place that
+ *  lists groups uses it: the form on screen (ObjectTemplate, through
+ *  componentMetaByKey.sectionRank), the document output and PDF
+ *  (orderComponentsBySection, buildPrintDocumentHtml), the page rail and the
+ *  section counts (summarizeSections), "Jump to next required"
+ *  (firstMissingRequired) and the designer's move base (orderedSectionKeysOf).
+ *  A group sits at the LOWEST sectionOrder of its members; a member without
+ *  one counts as its array index (an unsectioned field stays where it is in
+ *  the list); ties go to the group that appears first. Members keep their
+ *  array order inside the group. This was already the document/PDF rule; a
+ *  scan of every local template version (190) found no on-screen or printed
+ *  order that changes with it. */
+function orderSectionGroups<T extends FormComponent>(
+  components: T[],
+  keyOf: (component: T) => string = resolveComponentSectionKey
+): Array<{ key: string; order: number; firstIndex: number; items: T[] }> {
   const groups = new Map<
     string,
-    { order: number; firstIndex: number; items: T[] }
+    { key: string; order: number; firstIndex: number; items: T[] }
   >();
   components.forEach((component, index) => {
-    const key = resolveComponentSectionKey(component);
+    const key = keyOf(component);
     const order = Number.isFinite(Number(component.sectionOrder))
       ? Math.floor(Number(component.sectionOrder))
       : index;
     const group = groups.get(key);
     if (!group) {
-      groups.set(key, { order, firstIndex: index, items: [component] });
+      groups.set(key, { key, order, firstIndex: index, items: [component] });
       return;
     }
     group.items.push(component);
     group.order = Math.min(group.order, order);
   });
-  return Array.from(groups.values())
-    .sort((a, b) => a.order - b.order || a.firstIndex - b.firstIndex)
-    .flatMap((group) => group.items);
+  return Array.from(groups.values()).sort(
+    (a, b) => a.order - b.order || a.firstIndex - b.firstIndex
+  );
+}
+/** Each group's place in the shared order (0 = first), by section key. */
+function sectionRankByKey(components: FormComponent[]): Map<string, number> {
+  const rank = new Map<string, number>();
+  orderSectionGroups(components).forEach((group, index) => {
+    rank.set(group.key, index);
+  });
+  return rank;
+}
+/** Components in document order: groups in the shared order
+ *  (orderSectionGroups), array order inside each group. The document
+ *  output/PDF must follow this order, not the raw component array (fix
+ *  2026-09-04: system sections were printed wherever they sat in the array,
+ *  splitting the main section in two). */
+function orderComponentsBySection<T extends FormComponent>(components: T[]): T[] {
+  return orderSectionGroups(components).flatMap((group) => group.items);
 }
 function resolveLabelLayoutOverride(value: unknown): LabelLayout | undefined {
   const normalized = clean(value).toLowerCase();
@@ -3003,12 +3040,6 @@ function getPerAnswerOutputTemplate(
   }
   return str(component.optionOutputTexts[answer]);
 }
-function hasExplicitPdfHeaderTemplate(definition: FormDefinition): boolean {
-  return definition.pdfHeaderTemplate != null;
-}
-function hasExplicitPdfFooterTemplate(definition: FormDefinition): boolean {
-  return definition.pdfFooterTemplate != null;
-}
 // Prefix-partitioned token scope (spec: token-system-unification): bare keys
 // come ONLY from the form's own data; dotted keys come ONLY from the registry
 // context. A registry token can never shadow a form field or vice versa.
@@ -3265,11 +3296,6 @@ const OUTPUT_UNANSWERED_LABELS: Record<"dash" | "hide", string> = {
   dash: "Show a dash",
   hide: "Leave out"
 };
-// The PDF header/footer templates only feed buildPrintDocumentHtml, whose
-// output (resolvedPdfHtmlAttr) no page wires; the real PDF page gets its
-// header and footer from the Mendix page. The designer controls are hidden;
-// stored values and their parsing are kept.
-const SHOW_PDF_HEADER_FOOTER_CONTROLS: boolean = false;
 const OUTPUT_BLOCK_TAG_PATTERN =
   /<\/?(p|div|h[1-6]|ul|ol|li|table|thead|tbody|tr|td|th|section|article|header|footer|figure|blockquote|pre|hr|dl|dt|dd|img|svg|canvas)\b/i;
 interface OutputItem {
@@ -3466,10 +3492,11 @@ function decorateStackedPreviewHtml(html: string): string {
     .split('<span class="fsdoc-value">Yes</span>')
     .join('<span class="fsdoc-value fsdoc-value--yes">Yes</span>');
 }
-/** A label longer than this (plain text) no longer fits the label column, so
- *  the row prints label-above like a long answer does. Matrix rows are exempt
- *  (their labels are short row captions in a fixed grid). */
-const OUTPUT_LONG_LABEL_CHARS = 45;
+/** 0.27.2: the label's length no longer decides where the answer prints (a
+ *  46-character question stacked, a 45-character one did not, and the empty
+ *  Printed output preview showed neither). The label column grows with the
+ *  label up to 60% and wraps after that. Only the answer itself (long, or more
+ *  than one line) or the field's own placement moves it under the label. */
 function renderOutputRow(
   labelHtml: string,
   valueHtml: string,
@@ -3481,10 +3508,11 @@ function renderOutputRow(
     layout?: OutputLayout;
     /** Matrix rows: never stack on label length, never take a placement. */
     matrixRow?: boolean;
+    /** The author's own wording has no colon after the label. */
+    noColon?: boolean;
   } = {}
 ): string {
   const plainLength = valueHtml.replace(/<[^>]+>/g, "").length;
-  const labelLength = plainTextFromHtml(labelHtml).length;
   // An unanswered row has nothing to stack: the dash prints beside the label
   // like its neighbours, whatever the template or label length says.
   const long =
@@ -3492,8 +3520,7 @@ function renderOutputRow(
     (options.stacked ||
       options.placement === "under" ||
       plainLength > 140 ||
-      /<br\s*\/?>/i.test(valueHtml) ||
-      (!options.matrixRow && labelLength > OUTPUT_LONG_LABEL_CHARS));
+      /<br\s*\/?>/i.test(valueHtml));
   // The effective placement as a class: the field override (so it also works
   // in layouts whose default is another placement, and in "One line
   // (classic)"), else "below" when that is the form's layout. A "beside"
@@ -3512,7 +3539,9 @@ function renderOutputRow(
     : `<span class="fsdoc-value fsdoc-empty">${OUTPUT_DASH}</span>`;
   return `<p class="fsdoc-row${long ? " fsdoc-row--long" : ""}${placementClass}${
     valueHtml ? "" : " fsdoc-row--empty"
-  }"><strong class="fsdoc-label">${labelHtml}<span class="fsdoc-colon">:</span></strong> ${value}</p>`;
+  }"><strong class="fsdoc-label">${labelHtml}${
+    options.noColon ? "" : '<span class="fsdoc-colon">:</span>'
+  }</strong> ${value}</p>`;
 }
 /** An authored template that is still just "label, then this field's answer"
  *  (optionally bold, optionally on two lines, optionally with a literal label
@@ -3522,7 +3551,7 @@ function renderOutputRow(
 function parseSimpleLabelValueTemplate(
   template: string,
   key: string
-): { labelTemplate: string; stacked: boolean; valueToken: string } | null {
+): { labelTemplate: string; stacked: boolean; valueToken: string; colon: boolean } | null {
   // Templates saved by the rich editor are HTML: read bold tags and line
   // breaks the same way as the older formatting codes. Any other markup means
   // the author formatted it deliberately, so it stays a narrative.
@@ -3585,7 +3614,11 @@ function parseSimpleLabelValueTemplate(
   return {
     labelTemplate: head.replace(/\s*:$/, ""),
     stacked,
-    valueToken: suffix.slice(1, -1)
+    valueToken: suffix.slice(1, -1),
+    // 0.27.3 (OLA-2146): false = the author took the colon out. On one line
+    // that is their own wording: it prints without the colon and the designer
+    // keeps showing "My own wording" (it showed Standard and printed the colon).
+    colon: /:$/.test(head)
   };
 }
 /** Question/answer output for a field that prints as "label, answer". Returns
@@ -3593,7 +3626,7 @@ function parseSimpleLabelValueTemplate(
  *  falls back to the classic template rendering. "" means print nothing. */
 function renderStructuredFieldOutput(
   component: FormComponent,
-  simple: { labelTemplate: string; stacked: boolean; valueToken: string } | null,
+  simple: { labelTemplate: string; stacked: boolean; valueToken: string; colon: boolean } | null,
   tokenValues: Record<string, string>,
   unanswered: "dash" | "hide",
   layout: OutputLayout
@@ -3646,7 +3679,8 @@ function renderStructuredFieldOutput(
       simple && component.outputPlacement !== "below"
         ? undefined
         : component.outputPlacement,
-    layout
+    layout,
+    noColon: Boolean(simple && !simple.colon && !simple.stacked)
   });
 }
 /** Drops headings that ended up with nothing under them. Group titles are
@@ -3998,6 +4032,8 @@ function resolveDocumentOutputHtml(
       }
       return content(html);
   };
+  let printedGroupTitle = "";
+  const sectionTitleHiddenByKey = buildSectionTitleHiddenMap(definition);
   const sectionTitleByKey = new Map<string, string>();
   definition.components.forEach((component) => {
     const title = normalizeSectionName(component.section);
@@ -4006,7 +4042,6 @@ function resolveDocumentOutputHtml(
       sectionTitleByKey.set(key, title);
     }
   });
-  const documentTitle = clean(definition.title).toLowerCase();
   const orderedComponents = orderComponentsBySection(definition.components);
   const designerRows = outputDesignerRows(orderedComponents, (component) =>
     isComponentVisibleForSummary(component, data, componentsByKey)
@@ -4055,8 +4090,11 @@ function resolveDocumentOutputHtml(
     if (sectionKey !== lastSectionKey && !onlyComponentId) {
       lastSectionKey = sectionKey;
       const title = sectionTitleByKey.get(sectionKey);
-      // Skip a group title that would only repeat the document title or the
-      // label of the built-in grid it contains.
+      printedGroupTitle = "";
+      // Skip a group title that would only repeat the label of the built-in
+      // grid it contains. A title equal to the template title prints like the
+      // others (0.26.0, OLA-2139: it was left out, so one section had a title
+      // and the next had none).
       const repeatsBlockLabel =
         component.type === "systemDatagrid2" &&
         !component.hideLabel &&
@@ -4064,13 +4102,14 @@ function resolveDocumentOutputHtml(
       if (
         outputStyle.outputGroupTitles &&
         title &&
-        title.toLowerCase() !== documentTitle &&
-        !repeatsBlockLabel
+        !repeatsBlockLabel &&
+        !sectionTitleHiddenByKey[sectionKey]
       ) {
         items.push({
           kind: "group",
           html: `<h2 class="fsdoc-group">${escapeHtml(title)}</h2>`
         });
+        printedGroupTitle = escapeHtml(title).toLowerCase();
       }
     }
     if (
@@ -4082,6 +4121,16 @@ function resolveDocumentOutputHtml(
         kind: "space",
         html: outputGapHtml(component.outputSpaceBefore)
       });
+    }
+    // 0.27.1 (OLA-2139): a built-in grid's own title row is left out when it
+    // only repeats the section title printed above it.
+    if (printedGroupTitle && item.html.includes("fs-vitals-title")) {
+      const gridTitle = /<div class=fs-vitals-title>([^<]*)<\/div>/.exec(
+        item.html
+      );
+      if (gridTitle && gridTitle[1].trim().toLowerCase() === printedGroupTitle) {
+        item = { ...item, html: item.html.replace(gridTitle[0], "") };
+      }
     }
     items.push(item);
   });
@@ -4482,9 +4531,14 @@ function buildPrintDocumentHtml(
     },
     {}
   );
+  // The shared group order (orderSectionGroups), as on screen and in the
+  // document output.
+  const printSectionRank = sectionRankByKey(definition.components);
   const orderedSections = Object.values(sections).sort((a, b) => {
-    if (a.order !== b.order) {
-      return a.order - b.order;
+    const rankA = printSectionRank.get(a.key) ?? a.order;
+    const rankB = printSectionRank.get(b.key) ?? b.order;
+    if (rankA !== rankB) {
+      return rankA - rankB;
     }
     return a.firstIndex - b.firstIndex;
   });
@@ -4816,7 +4870,7 @@ function buildPrintDocumentHtml(
   return `<!DOCTYPE html><html class="rjsf-builder__pdf-html"><head><style>${PDF_PRINT_SHELL_STYLES}</style></head><body class="rjsf-builder__pdf-body"><article class="rjsf-builder__pdf-document">${titleBlock}${customHeaderBlock}${bodyHtml}${customFooterBlock}</article></body></html>`;
 }
 /** A stand-in answer for the designer's "Prints as" example when the field
- *  has no answer in the Preview tab yet. */
+ *  has no answer in the canvas Preview yet. */
 function buildSampleAnswer(component: FormComponent): unknown {
   const firstOption = (component.options || [])[0];
   switch (component.type) {
@@ -5006,6 +5060,205 @@ function makeUniqueKey(
     i += 1;
   }
   return `${base}_${i}`;
+}
+/** The token names a field prints under (as buildFormTokenValues adds them):
+ *  its answer, its label and the extra names of its type. Same length and
+ *  order for any key, so two lists can be paired up name by name. */
+function ownOutputTokenNames(component: FormComponent): string[] {
+  const key = component.key;
+  const names = [key, `${key}_label`];
+  if (isChoiceFieldType(component.type)) {
+    names.push(`${key}_value`);
+  }
+  if (component.type === "total") {
+    names.push(`${key}_band`, `${key}_max`, `${key}_display`);
+  }
+  if (component.type === "matrix") {
+    getMatrixRows(component).forEach((row) => {
+      names.push(`${key}_${row.key}`, `${key}_${row.key}_label`);
+    });
+  }
+  if (component.type === "datagrid") {
+    names.push(`${key}_count`);
+    (
+      normalizeDataGridColumns(component.datagridColumns) ||
+      createDefaultDataGridColumns(key)
+    ).forEach((column) => {
+      names.push(`${key}_${column.key}`, `${key}_${column.key}_label`);
+    });
+  }
+  return names;
+}
+/** Rename tokens in a field's document wording: {x}, {%x%} and {!x!}, exact
+ *  names only. Formatting codes such as {\b are not tokens and stay. */
+function renameOutputTokens(
+  text: string,
+  renames: Map<string, string>
+): string {
+  type Replacer = (
+    match: string,
+    before: string,
+    name: string,
+    after: string
+  ) => string;
+  const rename =
+    (open: string, close: string): Replacer =>
+    (match, before, name, after) => {
+      const next = renames.get(name);
+      return next ? `${open}${before}${next}${after}${close}` : match;
+    };
+  return text
+    .replace(/\{!(\s*)([A-Za-z0-9_.-]+)(\s*)!\}/g, rename("{!", "!}"))
+    .replace(/\{%(\s*)([^%{}]+?)(\s*)%\}/g, rename("{%", "%}"))
+    .replace(/\{(\s*)([A-Za-z0-9_.-]+)(\s*)\}/g, rename("{", "}"));
+}
+/** The field's document wording (documentOutputTemplate and every per-answer
+ *  text) with each token of `renames` replaced. Returns the same object when
+ *  nothing changes. */
+function withRenamedOutputTokens(
+  component: FormComponent,
+  renames: Map<string, string>
+): FormComponent {
+  if (!renames.size) {
+    return component;
+  }
+  let changed = false;
+  const template = component.documentOutputTemplate;
+  const nextTemplate =
+    typeof template === "string" && template.includes("{")
+      ? renameOutputTokens(template, renames)
+      : template;
+  if (nextTemplate !== template) {
+    changed = true;
+  }
+  let nextTexts = component.optionOutputTexts;
+  if (component.optionOutputTexts) {
+    const texts: Record<string, string> = {};
+    Object.entries(component.optionOutputTexts).forEach(([answer, text]) => {
+      const next =
+        typeof text === "string" && text.includes("{")
+          ? renameOutputTokens(text, renames)
+          : text;
+      if (next !== text) {
+        changed = true;
+      }
+      texts[answer] = next;
+    });
+    nextTexts = texts;
+  }
+  return changed
+    ? {
+        ...component,
+        documentOutputTemplate: nextTemplate,
+        optionOutputTexts: nextTexts
+      }
+    : component;
+}
+/** OLA-2131 D2: a copied, pasted or renamed field prints its OWN answer.
+ *  Its document wording names the field by key, so a copy kept printing the
+ *  original's answer ({purpose_of_contact} in the copy
+ *  purpose_of_contact_2). Renames only the field's own token names (answer,
+ *  label, matrix rows, ...) from oldKey to its current key. A name another
+ *  field of `components` also prints under (other than the field that has
+ *  oldKey: the original of a copy) is left alone. */
+function retargetOwnOutputTokens(
+  component: FormComponent,
+  oldKey: string,
+  components: FormComponent[] = []
+): FormComponent {
+  if (!oldKey || oldKey === component.key) {
+    return component;
+  }
+  const taken = new Set<string>();
+  components.forEach((other) => {
+    if (other.id !== component.id && other.key !== oldKey) {
+      ownOutputTokenNames(other).forEach((name) => taken.add(name));
+    }
+  });
+  const oldNames = ownOutputTokenNames({ ...component, key: oldKey });
+  const newNames = ownOutputTokenNames(component);
+  const renames = new Map<string, string>();
+  oldNames.forEach((name, index) => {
+    if (!taken.has(name) && newNames[index] && newNames[index] !== name) {
+      renames.set(name, newNames[index]);
+    }
+  });
+  return withRenamedOutputTokens(component, renames);
+}
+/** OLA-2131 D2 Check: the other field whose answer this field's whole
+ *  document wording prints (the plain "label: answer" pattern of another
+ *  field's key), or undefined. */
+function findWordingOfOtherField(
+  component: FormComponent,
+  componentsByKey: Map<string, FormComponent>
+): FormComponent | undefined {
+  const template = component.documentOutputTemplate;
+  if (typeof template !== "string" || !template.includes("{")) {
+    return undefined;
+  }
+  for (const token of extractTemplateTokens(template)) {
+    const keys = token.endsWith("_display")
+      ? [token, token.slice(0, -"_display".length)]
+      : [token];
+    for (const key of keys) {
+      const other = componentsByKey.get(key);
+      if (
+        other &&
+        other.id !== component.id &&
+        key !== component.key &&
+        parseSimpleLabelValueTemplate(template, key)
+      ) {
+        return other;
+      }
+    }
+  }
+  return undefined;
+}
+/** The one-click fix for findWordingOfOtherField: point the wording at the
+ *  field itself (its own label and answer tokens, same bold and lines). When
+ *  that would not print the field's own answer (a token its type does not
+ *  have, such as {x_display} on a text field), the wording goes back to
+ *  Standard instead. Per-answer texts are left as they are. */
+function pointWordingAtField(
+  definition: FormDefinition,
+  componentId: string
+): FormDefinition {
+  const componentsByKey = new Map<string, FormComponent>();
+  definition.components.forEach((component) => {
+    if (!componentsByKey.has(component.key)) {
+      componentsByKey.set(component.key, component);
+    }
+  });
+  let changed = false;
+  const components = definition.components.map((component) => {
+    if (component.id !== componentId) {
+      return component;
+    }
+    const other = findWordingOfOtherField(component, componentsByKey);
+    if (!other) {
+      return component;
+    }
+    const otherNames = ownOutputTokenNames(other);
+    const ownNames = ownOutputTokenNames({ ...other, key: component.key });
+    const renames = new Map<string, string>();
+    otherNames.forEach((name, index) => {
+      renames.set(name, ownNames[index]);
+    });
+    const template = renameOutputTokens(
+      str(component.documentOutputTemplate),
+      renames
+    );
+    const simple = parseSimpleLabelValueTemplate(template, component.key);
+    const pointed =
+      Boolean(simple) &&
+      ownOutputTokenNames(component).includes(simple?.valueToken || "");
+    changed = true;
+    return {
+      ...component,
+      documentOutputTemplate: pointed ? template : undefined
+    };
+  });
+  return changed ? { ...definition, components } : definition;
 }
 function makeUniqueRepeatGroupKey(
   components: FormComponent[],
@@ -5467,27 +5720,15 @@ function getSectionKey(component: FormComponent): string {
   return clean(component.sectionId) || component.section || "";
 }
 /** Display order of section groups (titled sections, standalone groups, and
- *  the shared sectionless group) — each group ordered by its FIRST
- *  component's sectionOrder (array index when absent), then first
- *  appearance, mirroring the preview renderer. */
+ *  the shared sectionless group): the shared order (orderSectionGroups), so
+ *  move up / down and drag start from what the canvas, the rail and the
+ *  document show. A group without an explicit sectionOrder sits by its first
+ *  component's position, NOT at the end. */
 function orderedSectionKeysOf(components: FormComponent[]): string[] {
-  const map: Record<string, { order: number; firstIndex: number }> = {};
-  components.forEach((component, index) => {
-    const key = getSectionKey(component) || "__default";
-    // Mirror the preview: a group without an explicit sectionOrder sits by
-    // its first component's position, NOT at the end.
-    const order = Number.isFinite(Number(component.sectionOrder))
-      ? Number(component.sectionOrder)
-      : index;
-    if (!map[key]) {
-      map[key] = { order, firstIndex: index };
-    }
-  });
-  return Object.entries(map)
-    .sort(
-      (a, b) => a[1].order - b[1].order || a[1].firstIndex - b[1].firstIndex
-    )
-    .map(([key]) => key);
+  return orderSectionGroups(
+    components,
+    (component) => getSectionKey(component) || "__default"
+  ).map((group) => group.key);
 }
 /** Re-stamp every component's sectionOrder from the given group order.
  *  Returns the ORIGINAL array when nothing changes, so callers can treat
@@ -6468,6 +6709,19 @@ function isTrackableSectionSummaryComponent(component: FormComponent): boolean {
     !isSignerPlace(component)
   );
 }
+/** Sections whose title is not printed (Section settings, 0.27.0). Like the
+ *  switch above, the setting is on the section's fields; one field is enough. */
+function buildSectionTitleHiddenMap(
+  definition: Pick<FormDefinition, "components">
+): Record<string, boolean> {
+  const map: Record<string, boolean> = {};
+  definition.components.forEach((component) => {
+    if (component.sectionTitleHidden) {
+      map[resolveComponentSectionKey(component)] = true;
+    }
+  });
+  return map;
+}
 function buildSectionSwitchableMap(
   definition: FormDefinition
 ): Record<string, boolean> {
@@ -7129,6 +7383,7 @@ function normalizeComponent(item: any, index: number): FormComponent {
         item?.allowSectionToggle ??
         item?.allowSectionSwitch
     ),
+    sectionTitleHidden: toBoolean(item?.sectionTitleHidden) || undefined,
     multiSelect,
     contentText,
     options,
@@ -9134,9 +9389,9 @@ function runAction(action?: ActionValue): void {
 // A report never carries answer values, client names or other content: only
 // what was attempted, a sanitized message, trimmed stack frames and metadata.
 // ---------------------------------------------------------------------------
-const FSB_WIDGET_VERSION = "0.8.4";
+const FSB_WIDGET_VERSION: string = packageVersion;
 const FS_REPORT_CAP_PER_MINUTE = 5;
-const FS_REPORT_STACK_FRAMES = 4;
+const FS_REPORT_STACK_FRAMES = 8;
 interface FsErrorSink {
   viewMode: () => string;
   template: () => string;
@@ -9783,6 +10038,28 @@ function StableTextareaWidget(props: any): ReactElement {
       aria-describedby={describedBy}
     />
   );
+}
+// The form people fill in. When a page refresh lands in the same commit as a
+// key, RJSF rebuilds its state from the props, which do not have that key yet,
+// and puts the older text back. This form lets the key win: the props are
+// applied with the next answersRev, which follows every change.
+type RjsfFormInternals = Component<any, any, any> & {
+  pendingChanges: unknown[];
+  processPendingChange(): void;
+  getSnapshotBeforeUpdate(prevProps: any, prevState: any): any;
+};
+const FillFormBase = Form as unknown as new (props: any) => RjsfFormInternals;
+class FillForm extends FillFormBase {
+  userChangeInCommit = false;
+  processPendingChange(): void {
+    this.userChangeInCommit = this.pendingChanges.length > 0;
+    super.processPendingChange();
+  }
+  getSnapshotBeforeUpdate(prevProps: any, prevState: any): any {
+    return this.userChangeInCommit
+      ? { shouldUpdate: false }
+      : super.getSnapshotBeforeUpdate(prevProps, prevState);
+  }
 }
 // Values that change while the user types (answer tokens, per-group counts,
 // the active group). They used to travel in RJSF's formContext, which made
@@ -10919,6 +11196,7 @@ function ObjectTemplate(props: any): ReactElement {
     instanceIdPrefix?: string;
     labelLayout?: LabelLayout;
     sectionSwitchableByKey?: Record<string, boolean>;
+    sectionTitleHiddenByKey?: Record<string, boolean>;
     sectionVisibilityByKey?: Record<string, boolean>;
     showSectionVisibilityToggle?: boolean;
     onSectionVisibilityChange?: (
@@ -10933,6 +11211,8 @@ function ObjectTemplate(props: any): ReactElement {
         section?: string;
         sectionId?: string;
         sectionOrder?: number;
+        /** The group's place in the shared order (orderSectionGroups). */
+        sectionRank?: number;
         sectionColumns?: number;
         sectionColumn?: number;
         sectionCollapsible?: boolean;
@@ -11041,6 +11321,7 @@ function ObjectTemplate(props: any): ReactElement {
     formContext.showSectionVisibilityToggle
   );
   const sectionSwitchableByKey = formContext.sectionSwitchableByKey || {};
+  const sectionTitleHiddenByKey = formContext.sectionTitleHiddenByKey || {};
   const sectionVisibilityByKey = formContext.sectionVisibilityByKey || {};
   const onSectionVisibilityChange =
     typeof formContext.onSectionVisibilityChange === "function"
@@ -11265,7 +11546,11 @@ function ObjectTemplate(props: any): ReactElement {
         ? normalized
         : inferSectionColumnsFromTitle(sectionTitle);
     })();
-    const sectionOrder = Number.isFinite(Number(meta?.sectionOrder))
+    // The shared group order (orderSectionGroups) when the field is known,
+    // so the form lists its groups as the rail and the document do.
+    const sectionOrder = Number.isFinite(Number(meta?.sectionRank))
+      ? Number(meta?.sectionRank)
+      : Number.isFinite(Number(meta?.sectionOrder))
       ? Number(meta?.sectionOrder)
       : Number.isFinite(Number(options.sectionOrder))
       ? Number(options.sectionOrder)
@@ -11383,6 +11668,16 @@ function ObjectTemplate(props: any): ReactElement {
   if (seenCollapsibleKeysRef.current === null) {
     seenCollapsibleKeysRef.current = new Set(collapsibleSectionKeys);
   }
+  // The section list is a new array on every render. This effect may only run
+  // when what it reads has changed: run on every key, its state update was
+  // always outstanding when the next key came (error #185).
+  const collapseSignature = JSON.stringify(
+    orderedSections.map((section) => [
+      section.key,
+      collapsibleSectionKeySet.has(section.key),
+      Boolean(section.collapsedByDefault)
+    ])
+  );
   useEffect(() => {
     const seen = seenCollapsibleKeysRef.current as Set<string>;
     setCollapsed((prev) => {
@@ -11415,7 +11710,7 @@ function ObjectTemplate(props: any): ReactElement {
       }
       return next;
     });
-  }, [collapsibleSectionKeySet, orderedSections]);
+  }, [collapseSignature]);
   // Report which group box is currently most visible so the viewer nav rail
   // can highlight it while the user scrolls. Root template only; observers
   // are per widget instance (sectionRefs are instance-local).
@@ -12715,6 +13010,23 @@ function ObjectTemplate(props: any): ReactElement {
                           />{" "}
                           <span>Allow user to hide/show this section</span>{" "}
                         </label>{" "}
+                        <label
+                          className="rjsf-builder__toggle"
+                          data-fs-section-print-title=""
+                          title="Print this section's title as a heading on the document and the PDF. Output settings > Section titles still turns all of them off."
+                        >
+                          {" "}
+                          <input
+                            type="checkbox"
+                            checked={!sectionTitleHiddenByKey[section.key]}
+                            onChange={(event) =>
+                              onPreviewUpdateSectionSettings?.(section.key, {
+                                sectionTitleHidden: !event.target.checked
+                              })
+                            }
+                          />{" "}
+                          <span>Print section title on the document</span>{" "}
+                        </label>{" "}
                       </div>{" "}
                     </details>
                   ) : null}{" "}
@@ -13326,8 +13638,8 @@ function richColorMatches(stored: string, option: string): boolean {
   return probe.style.color === stored;
 }
 /** 0.19.0 (OLA-2116): indent and line spacing. Both are inline styles on the
- *  paragraph (heading, list item), like alignment, so the form, Preview,
- *  Document Output and the PDF all show them. Indent is a left margin in steps
+ *  paragraph (heading, list item), like alignment, so the form, Preview
+ *  (also as Printed output) and the PDF all show them. Indent is a left margin in steps
  *  of 24px (at most 6); in a list the browser nests or un-nests the list item
  *  instead. Line spacing is a line-height; choosing one also takes the
  *  line-height off everything inside the paragraph (pasted Word text carries
@@ -15491,28 +15803,81 @@ function FsPageRail({ instanceId }: { instanceId: string }): ReactElement | null
       );
     };
   }, [clicked]);
+  // The page's rail card can be drawn after this widget, or drawn again (its
+  // container re-rendered). Look for it until it is there (an observer that
+  // stops once it is found), and move the list into the new card when the old
+  // one left the document. No visual change (OLA-2131).
+  const reattachRef = useRef<(() => void) | null>(null);
   useEffect(() => {
     if (!isHost) {
       return;
     }
-    const card =
+    const host = document.createElement("div");
+    host.className = "fs-doc-rail-list fsb-rail";
+    let card: HTMLElement | null = null;
+    let observer: MutationObserver | null = null;
+    let frame = 0;
+    const findCard = (): HTMLElement | null =>
       document.querySelector<HTMLElement>(
         ".fs-doc-rail .fs-rail-card.fs-rail-sections"
       ) || document.querySelector<HTMLElement>(".fs-doc-rail");
-    if (!card) {
-      return;
-    }
-    const host = document.createElement("div");
-    host.className = "fs-doc-rail-list fsb-rail";
-    card.appendChild(host);
-    card.classList.add("fsb-live");
-    setContainer(host);
+    const stopLooking = (): void => {
+      observer?.disconnect();
+      observer = null;
+      if (frame) {
+        window.cancelAnimationFrame(frame);
+        frame = 0;
+      }
+    };
+    const attach = (): boolean => {
+      if (card && card.isConnected && host.parentElement === card) {
+        return true;
+      }
+      const next = findCard();
+      if (!next) {
+        return false;
+      }
+      if (card && card !== next) {
+        card.classList.remove("fsb-live");
+      }
+      card = next;
+      card.appendChild(host);
+      card.classList.add("fsb-live");
+      setContainer(host);
+      return true;
+    };
+    const lookForCard = (): void => {
+      if (attach() || observer) {
+        return;
+      }
+      observer = new MutationObserver(() => {
+        if (frame) {
+          return;
+        }
+        frame = window.requestAnimationFrame(() => {
+          frame = 0;
+          if (attach()) {
+            stopLooking();
+          }
+        });
+      });
+      observer.observe(document.body, { childList: true, subtree: true });
+    };
+    reattachRef.current = lookForCard;
+    lookForCard();
     return () => {
-      card.classList.remove("fsb-live");
+      reattachRef.current = null;
+      stopLooking();
+      card?.classList.remove("fsb-live");
       host.remove();
       setContainer(null);
     };
   }, [isHost]);
+  // After each render (every rail update): a card drawn again since the last
+  // one no longer holds the list, so attach to the current card.
+  useEffect(() => {
+    reattachRef.current?.();
+  });
   if (!isHost || !container) {
     return null;
   }
@@ -15658,8 +16023,15 @@ interface DesignerProblem {
     | "noOptions"
     | "missingRuleSource"
     | "unknownToken"
-    | "signing";
+    | "signing"
+    | "wordingOtherField"
+    | "wordingEmpty"
+    | "sectionTitleRepeats";
   text: string;
+  /** "warning": worth a look, the template still works as saved. */
+  severity?: "warning";
+  /** A one-click fix the Problems list offers next to the problem. */
+  fix?: { label: string; title: string };
 }
 /** What the designer canvas shows on one field (keyed by component key). */
 interface DesignerFieldInsight {
@@ -15815,7 +16187,9 @@ function computeDesignerInsights(
   components: FormComponent[],
   known: DesignerKnownTokens | null,
   /** The form's signers; null = no Signers datasource (signer checks off). */
-  signers: SignerRef[] | null = null
+  signers: SignerRef[] | null = null,
+  /** The template title, when section titles print (else no title check). */
+  printedTemplateTitle = ""
 ): DesignerInsights {
   const problems: DesignerProblem[] = [];
   const insightsByKey: Record<string, DesignerFieldInsight> = {};
@@ -15838,7 +16212,8 @@ function computeDesignerInsights(
   const add = (
     component: FormComponent,
     kind: DesignerProblem["kind"],
-    text: string
+    text: string,
+    extra?: Pick<DesignerProblem, "severity" | "fix">
   ): void => {
     const label = stripTrailingColon(component.label || component.key);
     problems.push({
@@ -15846,10 +16221,46 @@ function computeDesignerInsights(
       key: component.key,
       label,
       kind,
-      text
+      text,
+      ...extra
     });
     ensure(component.key).problems.push(text);
   };
+  // 0.27.0 (OLA-2139): a section title that only repeats the template title
+  // prints the same words twice. Nothing is left out by itself: the warning
+  // offers to stop printing that one section title.
+  const repeatedTitle = clean(printedTemplateTitle).toLowerCase();
+  if (repeatedTitle) {
+    const hiddenTitles = buildSectionTitleHiddenMap({ components });
+    const seenSections = new Set<string>();
+    components.forEach((component) => {
+      const sectionKey = resolveComponentSectionKey(component);
+      if (seenSections.has(sectionKey)) {
+        return;
+      }
+      seenSections.add(sectionKey);
+      const title = normalizeSectionName(component.section);
+      if (
+        title &&
+        title.toLowerCase() === repeatedTitle &&
+        !hiddenTitles[sectionKey]
+      ) {
+        add(
+          component,
+          "sectionTitleRepeats",
+          `The title of its section, "${title}", repeats the template title, so the document prints it twice.`,
+          {
+            severity: "warning",
+            fix: {
+              label: "Don't print this section title",
+              title:
+                "Turns off \"Print section title on the document\" in this section's settings"
+            }
+          }
+        );
+      }
+    });
+  }
   components.forEach((component) => {
     const scope = `${clean(component.repeatGroup?.key)}|${component.key}`;
     const earlier = seenKeys.get(scope);
@@ -15869,6 +16280,52 @@ function computeDesignerInsights(
       !(component.options && component.options.length)
     ) {
       add(component, "noOptions", "This choice has no options.");
+    }
+    // OLA-2131 D2: own wording that is just "label: answer" of ANOTHER field
+    // (a copy made before 0.25.0) prints that field's answer, not this one's.
+    const wordingOf = findWordingOfOtherField(component, componentsByKey);
+    if (wordingOf) {
+      add(
+        component,
+        "wordingOtherField",
+        `Its document wording prints the answer of "${stripTrailingColon(
+          wordingOf.label || wordingOf.key
+        )}".`,
+        {
+          severity: "warning",
+          fix: {
+            label: "Print its own answer",
+            title:
+              "Point the document wording at this field's own label and answer"
+          }
+        }
+      );
+    }
+    // 0.27.4: "My own wording" with the text cleared prints nothing for the
+    // field, and nothing said so outside the "Prints as" example. Text blocks
+    // and built-in grids have no wording of their own; per-answer texts are a
+    // choice of their own.
+    if (
+      component.type !== "contentBlock" &&
+      component.type !== "systemDatagrid2" &&
+      hasExplicitDocumentOutputTemplate(component) &&
+      !Object.keys(component.optionOutputTexts || {}).length &&
+      !plainTextFromHtml(str(component.documentOutputTemplate)) &&
+      !/<(img|table|hr)\b/i.test(str(component.documentOutputTemplate))
+    ) {
+      add(
+        component,
+        "wordingEmpty",
+        "Its own wording is empty, so this field does not print on the document.",
+        {
+          severity: "warning",
+          fix: {
+            label: "Use Standard wording",
+            title:
+              "Sets \"How this prints\" back to Standard: the question, then the answer"
+          }
+        }
+      );
     }
     const rules = component.visibility?.rules || [];
     rules.forEach((rule) => {
@@ -16163,7 +16620,7 @@ function FormStudioBuilderMain(
     setRightPanelCollapsed(isNarrowBuilder);
   }, [builderWidth, isNarrowBuilder]);
   // Phone-width designer opens straight into Preview (test-fill works there);
-  // one-shot so the user can still switch back to Designer deliberately.
+  // one-shot so the user can still switch back to Design deliberately.
   const phoneAutoPreviewRef = useRef<boolean>(false);
   const viewModeIsViewer = props.viewMode === "viewer";
   useEffect(() => {
@@ -16171,11 +16628,24 @@ function FormStudioBuilderMain(
       return;
     }
     phoneAutoPreviewRef.current = true;
-    setBuilderTab("preview");
+    setCanvasMode("preview");
   }, [isPhoneBuilder, viewModeIsViewer]);
-  // Form settings live in a popover behind one button beside the tabs (0.18.1: at every width).
+  // Template settings live in a popover behind one button on the widget's first
+  // line (0.18.1: at every width; 0.25.0: the tabs beside it are gone).
   const [formSettingsOpen, setFormSettingsOpen] = useState<boolean>(false);
   const formSettingsRef = useRef<HTMLDivElement | null>(null);
+  const printTitleInput = (): HTMLInputElement | null =>
+    rootNode
+      ?.closest<HTMLElement>(".fs-designer")
+      ?.querySelector<HTMLInputElement>(
+        ".fs-dsg-printtitle input[type=checkbox]"
+      ) ?? null;
+  const [printTitleChecked, setPrintTitleChecked] = useState<boolean>(false);
+  useEffect(() => {
+    if (formSettingsOpen) {
+      setPrintTitleChecked(!!printTitleInput()?.checked);
+    }
+  }, [formSettingsOpen]);
   useEffect(() => {
     if (!formSettingsOpen) {
       return;
@@ -16188,6 +16658,25 @@ function FormStudioBuilderMain(
     document.addEventListener("pointerdown", onPointerDown);
     return () => document.removeEventListener("pointerdown", onPointerDown);
   }, [formSettingsOpen]);
+  // Output settings (0.25.0, OLA-2131): how the document prints, in a popover
+  // beside Template settings (the Document output tab is gone). Same pattern.
+  const [outputSettingsOpen, setOutputSettingsOpen] = useState<boolean>(false);
+  const outputSettingsRef = useRef<HTMLDivElement | null>(null);
+  useEffect(() => {
+    if (!outputSettingsOpen) {
+      return;
+    }
+    const onPointerDown = (event: PointerEvent): void => {
+      if (!outputSettingsRef.current?.contains(event.target as Node)) {
+        setOutputSettingsOpen(false);
+      }
+    };
+    document.addEventListener("pointerdown", onPointerDown);
+    return () => document.removeEventListener("pointerdown", onPointerDown);
+  }, [outputSettingsOpen]);
+  // "Show what does not print" (Output settings): the printed output in
+  // Preview also says where and why an item is left out. View state only.
+  const [printNotesShown, setPrintNotesShown] = useState<boolean>(false);
   // Designer head on one line (0.18.1): when the page offers a host (an element
   // with class fs-designer-actions inside the same .fs-designer block, e.g. on
   // the page's title row), Undo / Check / Save and the page's own buttons are
@@ -16204,9 +16693,55 @@ function FormStudioBuilderMain(
         : null;
     setHeadActionsHost((current) => (current === host ? current : host));
   });
-  const [documentTemplateTarget, setDocumentTemplateTarget] = useState<
-    "header" | "footer"
-  >("header");
+  // Raw JSON for Olari admins only (0.25.0, OLA-2131 D4). The page renders an
+  // empty element with class fs-designer-admin inside the same .fs-designer
+  // block (before .fs-designer-actions) for Olari admins only; the JSON entry
+  // is rendered there. No host, no JSON view. The host may come after this
+  // widget, go, or come back: an observer on the .fs-designer block (changes
+  // inside this widget are skipped) looks again, at most once a frame.
+  const [adminToolsHost, setAdminToolsHost] = useState<HTMLElement | null>(
+    null
+  );
+  useEffect(() => {
+    const scope =
+      !viewModeIsViewer && rootNode
+        ? rootNode.closest<HTMLElement>(".fs-designer")
+        : null;
+    if (!scope || !rootNode) {
+      setAdminToolsHost(null);
+      return;
+    }
+    const find = (): void => {
+      const host = scope.querySelector<HTMLElement>(".fs-designer-admin");
+      setAdminToolsHost((current) => (current === host ? current : host));
+    };
+    find();
+    let frame = 0;
+    const observer = new MutationObserver((records) => {
+      if (
+        frame ||
+        records.every((record) => rootNode.contains(record.target))
+      ) {
+        return;
+      }
+      frame = window.requestAnimationFrame(() => {
+        frame = 0;
+        find();
+      });
+    });
+    observer.observe(scope, { childList: true, subtree: true });
+    return () => {
+      observer.disconnect();
+      if (frame) {
+        window.cancelAnimationFrame(frame);
+      }
+    };
+  }, [viewModeIsViewer, rootNode]);
+  useEffect(() => {
+    if (!adminToolsHost && builderTab === "json") {
+      setBuilderTab("designer");
+    }
+  }, [adminToolsHost, builderTab]);
   const [tokenHelpExpanded, setTokenHelpExpanded] = useState<boolean>(false);
   const [batteryLabelsDraft, setBatteryLabelsDraft] = useState<string>("");
   const [batteryExpanded, setBatteryExpanded] = useState<boolean>(false);
@@ -16238,8 +16773,6 @@ function FormStudioBuilderMain(
   const formDataRef = useRef<JsonObject>({});
   const selectedIdRef = useRef<string | null>(null);
   const richTemplateEditorRef = useRef<RichTemplateEditorHandle | null>(null);
-  const pdfHeaderTemplateTextareaRef = useRef<HTMLTextAreaElement | null>(null);
-  const pdfFooterTemplateTextareaRef = useRef<HTMLTextAreaElement | null>(null);
   const systemTemplateSlotRenderers = useMemo<Record<string, unknown>>(
     () => ({
       activeMedicationsDatagrid2: props.activeMedicationsDatagrid2,
@@ -16263,11 +16796,99 @@ function FormStudioBuilderMain(
   const lastIncomingTitleValueRef = useRef<string>("");
   const lastIncomingDescriptionValueRef = useRef<string>("");
   const lastIncomingFormDataValueRef = useRef<string>("");
+  // After a save Mendix puts the text of that save back into the attribute.
+  // When the user has typed on since, the newest text is written again.
+  const rewriteTimerRef = useRef<number>(0);
+  const rewriteLatestRef = useRef<() => void>(() => undefined);
+  rewriteLatestRef.current = () => {
+    if (!rewriteTimerRef.current) {
+      return;
+    }
+    window.clearTimeout(rewriteTimerRef.current);
+    rewriteTimerRef.current = 0;
+    const attr = source?.formDataAttr;
+    const latest = lastIncomingFormDataValueRef.current;
+    if (latest) {
+      writeAttribute(attr, latest);
+    }
+  };
+  useEffect(() => () => window.clearTimeout(rewriteTimerRef.current), []);
+  // True from a write until the form has been rendered with it.
+  const unrenderedAnswersRef = useRef<boolean>(false);
+  const savesItself =
+    props.viewMode === "viewer" &&
+    Boolean(source?.onChangeAction && source?.savedAtAttr);
+  const savedAt = source?.savedAtAttr?.value?.getTime() || 0;
+  const [saveTrouble, setSaveTrouble] = useState<boolean>(false);
+  const sendRef = useRef<(text: string) => boolean>(() => false);
+  sendRef.current = (text) => {
+    const attr = source?.formDataAttr;
+    const action = source?.onChangeAction;
+    if (!attr || attr.readOnly || !action?.canExecute) {
+      return false;
+    }
+    saveWaitingRef.current = true;
+    writeAttribute(attr, text);
+    startWaitingSave();
+    return true;
+  };
+  // The action reads the attribute, so it may only start once that shows the
+  // newest text: called right after setValue it sent the text before it.
+  const saveWaitingRef = useRef<boolean>(false);
+  const saveRunningRef = useRef<boolean>(false);
+  saveRunningRef.current =
+    saveWaitingRef.current || Boolean(source?.onChangeAction?.isExecuting);
+  const startWaitingSave = (): void => {
+    const shown = source?.formDataAttr?.value || "";
+    if (saveWaitingRef.current && shown === saverRef.current?.latest) {
+      saveWaitingRef.current = false;
+      saverRef.current.began(shown);
+      source?.onChangeAction?.execute();
+    }
+  };
+  useEffect(startWaitingSave);
+  const saverRef = useRef<AnswerSaver | null>(null);
+  if (savesItself && !saverRef.current) {
+    saverRef.current = new AnswerSaver({
+      send: (text) => sendRef.current(text),
+      running: () => saveRunningRef.current,
+      reachable: () =>
+        fetch(window.location.origin, { method: "HEAD", cache: "no-store" })
+          .then(() => true)
+          .catch(() => false),
+      onTrouble: setSaveTrouble
+    });
+  }
+  useEffect(() => {
+    if (!savesItself) {
+      return undefined;
+    }
+    const onOnline = (): void => saverRef.current?.online();
+    const onUnload = (event: BeforeUnloadEvent): void => {
+      if (saverRef.current?.dirty) {
+        event.preventDefault();
+      }
+    };
+    window.addEventListener("online", onOnline);
+    window.addEventListener("beforeunload", onUnload);
+    return () => {
+      window.removeEventListener("online", onOnline);
+      window.removeEventListener("beforeunload", onUnload);
+      const saver = saverRef.current;
+      if (saver?.unsent) {
+        // the user leaves the page within the pause: save now
+        sendRef.current(saver.latest);
+      }
+      saver?.close();
+      saverRef.current = null;
+    };
+  }, [savesItself]);
   useEffect(() => {
     definitionRef.current = definition;
   }, [definition]);
   useEffect(() => {
     formDataRef.current = formData;
+    unrenderedAnswersRef.current = false;
   }, [formData]);
   useEffect(() => {
     selectedIdRef.current = selectedId;
@@ -16328,7 +16949,14 @@ function FormStudioBuilderMain(
           ? mappedDescription
           : parsed.value.description || ""
     };
-    const incomingFormData = parseFormData(source?.formDataAttr?.value);
+    const saver = saverRef.current;
+    const hydratedText = saver?.dirty
+      ? saver.latest
+      : source?.formDataAttr?.value || "";
+    if (saver && !saver.dirty) {
+      saver.load(hydratedText, savedAt);
+    }
+    const incomingFormData = parseFormData(hydratedText);
     hiddenAnswerKeysRef.current = [];
     protectedAnswersRef.current = {};
     if (clientAudience) {
@@ -16353,7 +16981,7 @@ function FormStudioBuilderMain(
       nextDefinition
     );
     setFormData(hydratedData);
-    lastIncomingFormDataValueRef.current = source?.formDataAttr?.value || "";
+    lastIncomingFormDataValueRef.current = hydratedText;
     if (incomingFormData.error) {
       setMessage(incomingFormData.error);
     }
@@ -16394,6 +17022,21 @@ function FormStudioBuilderMain(
     if (incomingDataValue === lastIncomingFormDataValueRef.current) {
       return;
     }
+    const readOnly = Boolean(source?.formDataAttr?.readOnly);
+    const keepForm =
+      saverRef.current?.incoming(incomingDataValue, savedAt, readOnly) ===
+      "keep";
+    if (keepForm) {
+      // Keep what is on screen and write it again.
+      setAnswerWritePending(instanceIdPrefix, true);
+      if (!rewriteTimerRef.current) {
+        rewriteTimerRef.current = window.setTimeout(
+          () => rewriteLatestRef.current(),
+          0
+        );
+      }
+      return;
+    }
     const parsed = parseFormData(source?.formDataAttr?.value);
     protectedAnswersRef.current = pickAnswers(
       parsed.value,
@@ -16409,6 +17052,11 @@ function FormStudioBuilderMain(
     source?.formDataAttr?.status,
     source?.formDataAttr?.value
   ]);
+  useEffect(() => {
+    if (hasHydratedDefinitionRef.current) {
+      saverRef.current?.progress(savedAt, source?.formDataAttr?.value || "");
+    }
+  }, [savedAt]);
   const tokenContextFromJson = useMemo(
     () => parseTokenContextJson(source?.tokenContextJsonAttr?.value),
     [source?.tokenContextJsonAttr?.value]
@@ -16736,13 +17384,8 @@ function FormStudioBuilderMain(
       tokenContext
     ]
   );
-  useEffect(() => {
-    if (builderTab === "json") {
-      return;
-    }
-    setJsonDefinitionDraft(JSON.stringify(definition, null, 2));
-    setJsonDataDraft(JSON.stringify(formData, null, 2));
-  }, [builderTab, definition, formData]);
+  // The JSON view's drafts are built when it opens (loadJsonDraftFromCurrent),
+  // not on every change: most users never open it (0.25.0: Olari admins only).
   // 0.24.1: an answer write that the attribute does not show yet (a tap on a
   // signing box waits for it before it presses Continue).
   const markAnswerWrite = useCallback(
@@ -16846,7 +17489,9 @@ function FormStudioBuilderMain(
       if (source?.formDataAttr) {
         lastIncomingFormDataValueRef.current = nextDataJson;
       }
-      if (triggerChange) {
+      if (saverRef.current) {
+        saverRef.current.write(nextDataJson);
+      } else if (triggerChange) {
         runAction(source?.onChangeAction);
       }
     },
@@ -16867,6 +17512,8 @@ function FormStudioBuilderMain(
   const persistDataOnly = useCallback(
     (nextData: JsonObject, triggerChange: boolean) => {
       const sanitizedData = sanitizeFormData(nextData, definitionRef.current);
+      formDataRef.current = sanitizedData;
+      unrenderedAnswersRef.current = true;
       setFormData(sanitizedData);
       if (
         !hasHydratedDefinitionRef.current ||
@@ -16886,11 +17533,17 @@ function FormStudioBuilderMain(
         2
       );
       markAnswerWrite(source?.formDataAttr, nextDataJson);
-      writeAttribute(source?.formDataAttr, nextDataJson);
-      if (source?.formDataAttr) {
+      // attr.value may still be older than our last write: do not compare
+      const answersAttr = source?.formDataAttr;
+      if (answersAttr?.status === "available" && !answersAttr.readOnly) {
+        answersAttr.setValue(nextDataJson);
+      }
+      if (answersAttr) {
         lastIncomingFormDataValueRef.current = nextDataJson;
       }
-      if (triggerChange) {
+      if (saverRef.current) {
+        saverRef.current.write(nextDataJson);
+      } else if (triggerChange) {
         runAction(source?.onChangeAction);
       }
     },
@@ -17035,6 +17688,67 @@ function FormStudioBuilderMain(
     },
     [persistDataOnly]
   );
+  // Answers leave the fill form once per pause, never inside the form's own
+  // render pass. Handing them on per key made every key start follow-up
+  // renders; when keys queue up on a slow or frozen page React counted those
+  // as one endless chain and stopped the form (error #185), losing text.
+  // The form keeps showing what was typed; the ref holds the newest answers
+  // until they are handed on, and nothing that reads answers may skip it.
+  const queuedAnswersRef = useRef<JsonObject | null>(null);
+  const queuedTimerRef = useRef<number>(0);
+  const [answersRev, setAnswersRev] = useState<number>(0);
+  const updateFormDataRef = useRef(updateFormData);
+  updateFormDataRef.current = updateFormData;
+  const attrShowsLatestRef = useRef<() => boolean>(() => true);
+  attrShowsLatestRef.current = () =>
+    (source?.formDataAttr?.value || "") === lastIncomingFormDataValueRef.current;
+  const flushQueuedAnswers = useCallback((): void => {
+    if (queuedTimerRef.current) {
+      window.clearTimeout(queuedTimerRef.current);
+      queuedTimerRef.current = 0;
+    }
+    const queued = queuedAnswersRef.current;
+    if (!queued) {
+      return;
+    }
+    queuedAnswersRef.current = null;
+    updateFormDataRef.current(queued);
+    setAnswersRev((rev) => rev + 1);
+  }, []);
+  const queueAnswers = useCallback(
+    (nextData: JsonObject): void => {
+      queuedAnswersRef.current = nextData;
+      setAnswerWritePending(instanceIdPrefix, true);
+      if (!queuedTimerRef.current) {
+        queuedTimerRef.current = window.setTimeout(() => {
+          queuedTimerRef.current = 0;
+          flushSync(flushQueuedAnswers);
+          if (attrShowsLatestRef.current()) {
+            setAnswerWritePending(instanceIdPrefix, false);
+          }
+        }, 0);
+      }
+    },
+    [flushQueuedAnswers, instanceIdPrefix]
+  );
+  // Anything the user does next (leave the field, press a button, close the
+  // tab) must find the answers already handed on.
+  useEffect(() => {
+    const events = ["pointerdown", "click", "focusout"];
+    const onLeave = (): void => {
+      flushQueuedAnswers();
+      rewriteLatestRef.current();
+    };
+    events.forEach((name) => window.addEventListener(name, onLeave, true));
+    window.addEventListener("pagehide", onLeave);
+    document.addEventListener("visibilitychange", onLeave);
+    return () => {
+      events.forEach((name) => window.removeEventListener(name, onLeave, true));
+      window.removeEventListener("pagehide", onLeave);
+      document.removeEventListener("visibilitychange", onLeave);
+      flushQueuedAnswers();
+    };
+  }, [flushQueuedAnswers]);
   // Preview (designer): the same normalisation, but the result only goes into
   // local state. Nothing here reaches a Mendix attribute.
   const updatePreviewAnswers = useCallback((nextData: JsonObject) => {
@@ -17048,12 +17762,44 @@ function FormStudioBuilderMain(
       return normalized.unchanged ? current : normalized.data;
     });
   }, []);
+  // Same hand-over as queueAnswers, for the same reason: in the designer the
+  // error took the whole designer down, with any template edits not saved yet.
+  const queuedPreviewRef = useRef<JsonObject | null>(null);
+  const queuedPreviewTimerRef = useRef<number>(0);
+  const flushQueuedPreview = useCallback((): void => {
+    window.clearTimeout(queuedPreviewTimerRef.current);
+    queuedPreviewTimerRef.current = 0;
+    const queued = queuedPreviewRef.current;
+    if (!queued) {
+      return;
+    }
+    queuedPreviewRef.current = null;
+    updatePreviewAnswers(queued);
+    setAnswersRev((rev) => rev + 1);
+  }, [updatePreviewAnswers]);
+  const queuePreviewAnswers = useCallback(
+    (nextData: JsonObject): void => {
+      queuedPreviewRef.current = nextData;
+      if (!queuedPreviewTimerRef.current) {
+        queuedPreviewTimerRef.current = window.setTimeout(
+          () => flushSync(flushQueuedPreview),
+          0
+        );
+      }
+    },
+    [flushQueuedPreview]
+  );
+  useEffect(
+    () => () => window.clearTimeout(queuedPreviewTimerRef.current),
+    []
+  );
   const onPreviewSectionVisibilityChange = useCallback(
     (sectionKey: string, isVisible: boolean) => {
       const normalizedKey = clean(sectionKey);
       if (!normalizedKey) {
         return;
       }
+      flushQueuedPreview();
       setPreviewAnswers((current) => {
         const normalized = normalizeAnswerData(
           {
@@ -17070,7 +17816,7 @@ function FormStudioBuilderMain(
         return normalized.unchanged ? current : normalized.data;
       });
     },
-    []
+    [flushQueuedPreview]
   );
   const selectedComponent = useMemo(
     () =>
@@ -17487,84 +18233,6 @@ function FormStudioBuilderMain(
     },
     [insertTemplateToken]
   );
-  const formPdfHeaderTemplateValue = useMemo(
-    () => str(definition.pdfHeaderTemplate),
-    [definition.pdfHeaderTemplate]
-  );
-  const formPdfFooterTemplateValue = useMemo(
-    () => str(definition.pdfFooterTemplate),
-    [definition.pdfFooterTemplate]
-  );
-  const insertDocumentTemplateToken = useCallback(
-    (tokenKey: string) => {
-      const normalizedTokenKey = clean(tokenKey);
-      if (!normalizedTokenKey) {
-        return;
-      }
-      const tokenText = `{${normalizedTokenKey}}`;
-      const isFooterTarget = documentTemplateTarget === "footer";
-      const textarea = isFooterTarget
-        ? pdfFooterTemplateTextareaRef.current
-        : pdfHeaderTemplateTextareaRef.current;
-      const currentTemplate = isFooterTarget
-        ? formPdfFooterTemplateValue
-        : formPdfHeaderTemplateValue;
-      const selectionStart = textarea?.selectionStart;
-      const selectionEnd = textarea?.selectionEnd;
-      const start =
-        typeof selectionStart === "number"
-          ? clamp(selectionStart, 0, currentTemplate.length)
-          : currentTemplate.length;
-      const end =
-        typeof selectionEnd === "number"
-          ? clamp(selectionEnd, start, currentTemplate.length)
-          : start;
-      const nextTemplate = `${currentTemplate.slice(
-        0,
-        start
-      )}${tokenText}${currentTemplate.slice(end)}`;
-      const nextCaretPosition = start + tokenText.length;
-      updateDefinition((current) => ({
-        ...current,
-        pdfHeaderTemplate: isFooterTarget
-          ? current.pdfHeaderTemplate
-          : nextTemplate,
-        pdfFooterTemplate: isFooterTarget
-          ? nextTemplate
-          : current.pdfFooterTemplate
-      }));
-      window.setTimeout(() => {
-        const nextTextarea = isFooterTarget
-          ? pdfFooterTemplateTextareaRef.current
-          : pdfHeaderTemplateTextareaRef.current;
-        if (!nextTextarea) {
-          return;
-        }
-        nextTextarea.focus();
-        nextTextarea.setSelectionRange(nextCaretPosition, nextCaretPosition);
-      }, 0);
-      setRecentTemplateTokens((current) => {
-        const next = [
-          normalizedTokenKey,
-          ...current.filter((item) => item !== normalizedTokenKey)
-        ];
-        return next.slice(0, 5);
-      });
-    },
-    [
-      documentTemplateTarget,
-      formPdfFooterTemplateValue,
-      formPdfHeaderTemplateValue,
-      updateDefinition
-    ]
-  );
-  const onPickDocumentTemplateToken = useCallback(
-    (tokenKey: string) => {
-      insertDocumentTemplateToken(tokenKey);
-      setTokenSearch("");
-    },
-    [insertDocumentTemplateToken]
-  );
   const selectedComponentTemplateValue = useMemo(
     () =>
       selectedComponent
@@ -17573,7 +18241,7 @@ function FormStudioBuilderMain(
     [selectedComponent]
   );
   // "Prints as" example for the selected field: the real output for just this
-  // field, with a stand-in answer when the Preview tab has none.
+  // field, with a stand-in answer when the canvas Preview has none.
   const selectedComponentPrintExample = useMemo(() => {
     if (!selectedComponent || !isDocumentOutputTab) {
       return { html: "", usesSample: false };
@@ -17616,7 +18284,11 @@ function FormStudioBuilderMain(
       str(selectedComponent.documentOutputTemplate),
       selectedComponent.key
     );
-    return simple && simple.labelTemplate === `{${selectedComponent.key}_label}`
+    // Label and answer on one line with the colon taken out is the author's
+    // own wording, not the standard row (0.27.3).
+    return simple &&
+      simple.labelTemplate === `{${selectedComponent.key}_label}` &&
+      (simple.colon || simple.stacked)
       ? simple
       : null;
   })();
@@ -17686,22 +18358,15 @@ function FormStudioBuilderMain(
       sanitizeFormData(parsed.value, definition)
     );
   }, [priorAnswersRaw, definition]);
-  // The output HTML is only shown by the viewer's document preview and by the
-  // designer's Document output tab. Building it on every render cost two full
-  // document builds per keystroke while filling in a form.
+  // The output HTML here is only shown by the viewer's document preview.
+  // Building it on every render cost two full document builds per keystroke
+  // while filling in a form. The designer prints through the canvas Preview
+  // (Preview as Printed output, previewPrintHtml) since 0.25.0.
   const outputHtmlShown =
     props.viewMode === "viewer"
       ? resolveBooleanSetting(props.showDocumentPreview, false)
-      : builderTab === "documentOutput";
-  // The designer's Document preview also says where and why an item is left
-  // out; the viewer's preview is the real output.
-  const outputNotesShown = props.viewMode !== "viewer";
-  // Designer: the answers given in Preview are local to the designer and are
-  // what the document preview prints once there are any.
-  const outputPreviewData =
-    props.viewMode !== "viewer" && Object.keys(previewAnswers).length
-      ? previewAnswers
-      : formData;
+      : false;
+  const outputPreviewData = formData;
   // Fill from Prior in the viewer's output (staff Preview mode and the PDF
   // page): the marks of the answers the output prints, with the section's
   // "Started from ..." text for the legend.
@@ -17739,13 +18404,13 @@ function FormStudioBuilderMain(
             tokenContext,
             systemSectionHtmlBySlot,
             undefined,
-            outputNotesShown,
+            // the viewer's preview is the real output: no notes
+            false,
             outputPrior
           )
         : "",
     [
       outputHtmlShown,
-      outputNotesShown,
       definition,
       outputPreviewData,
       tokenContext,
@@ -17754,350 +18419,109 @@ function FormStudioBuilderMain(
     ]
   );
   const outputStyleOptions = normalizeBuilderOptions(definition.builderOptions);
-  const documentOutputWorkspace = (
-    <div className="rjsf-builder__document-output-layout">
-      {" "}
-      <div className="rjsf-builder__document-output-config">
-        {" "}
-        <div className="rjsf-builder__block rjsf-builder__output-style">
-          <div className="rjsf-builder__subtitle">Document style</div>
-          <div className="rjsf-builder__help">
-            How answers print in the preview and the PDF. These apply to the
-            whole template; sentences you wrote yourself are left as written.
-          </div>
-          {(
-            [
-              {
-                title: "Answer placement",
-                value: outputStyleOptions.outputLayout,
-                choices: (
-                  ["beside", "above", "below", "inline"] as OutputLayout[]
-                ).map(
-                  (layout) => [layout, OUTPUT_LAYOUT_LABELS[layout]]
-                ),
-                apply: (next: string) =>
-                  updateBuilderOptions((options) => ({
-                    ...options,
-                    outputLayout: next as OutputLayout
-                  }))
-              },
-              {
-                title: "Spacing",
-                value: outputStyleOptions.outputDensity,
-                choices: [
-                  ["compact", "Compact"],
-                  ["standard", "A little more"],
-                  ["spacious", "Spacious"]
-                ],
-                apply: (next: string) =>
-                  updateBuilderOptions((options) => ({
-                    ...options,
-                    outputDensity: next as OutputDensity
-                  }))
-              },
-              {
-                title: "Unanswered questions",
-                value: outputStyleOptions.outputUnanswered,
-                choices: (["dash", "hide"] as const).map((choice) => [
-                  choice,
-                  OUTPUT_UNANSWERED_LABELS[choice]
-                ]),
-                apply: (next: string) =>
-                  updateBuilderOptions((options) => ({
-                    ...options,
-                    outputUnanswered: next === "hide" ? "hide" : "dash"
-                  }))
-              },
-              {
-                title: "Section titles",
-                value: outputStyleOptions.outputGroupTitles ? "show" : "hide",
-                choices: [
-                  ["show", "Print as headings"],
-                  ["hide", "Do not print"]
-                ],
-                apply: (next: string) =>
-                  updateBuilderOptions((options) => ({
-                    ...options,
-                    outputGroupTitles: next === "show"
-                  }))
-              }
-            ] as Array<{
-              title: string;
-              value: string;
-              choices: string[][];
-              apply: (next: string) => void;
-            }>
-          ).map((group) => (
-            <div className="rjsf-builder__output-style-row" key={group.title}>
-              <span className="rjsf-builder__output-style-title">
-                {group.title}
-              </span>
-              <div
-                className="rjsf-builder__output-style-choices"
-                role="group"
-                aria-label={group.title}
-              >
-                {group.choices.map(([choiceValue, choiceLabel]) => (
-                  <button
-                    key={choiceValue}
-                    type="button"
-                    aria-pressed={group.value === choiceValue}
-                    className={`rjsf-builder__button rjsf-builder__button--small rjsf-builder__output-style-choice${
-                      group.value === choiceValue ? " is-active" : ""
-                    }`}
-                    onClick={() => group.apply(choiceValue)}
-                  >
-                    {choiceLabel}
-                  </button>
-                ))}
-              </div>
-            </div>
-          ))}
-        </div>{" "}
-        {SHOW_PDF_HEADER_FOOTER_CONTROLS ? (
-        <Fragment>
-        <div className="rjsf-builder__block">
-          {" "}
-          <div className="rjsf-builder__subtitle">
-            {" "}
-            PDF header and footer templates{" "}
-          </div>{" "}
-          <div className="rjsf-builder__help">
-            {" "}
-            These templates wrap the full print-ready document. Click into the
-            header or footer editor, then use the token picker to insert form,
-            client, or computed tokens.{" "}
-          </div>{" "}
-          <div className="rjsf-builder__token-picker-toolbar">
-            {" "}
-            <label className="rjsf-builder__field">
-              {" "}
-              <span>Token source</span>{" "}
-              <select
-                className="rjsf-builder__select"
-                value={tokenPickerSource}
-                onChange={(event) =>
-                  setTokenPickerSource(
-                    event.target.value === "client"
-                      ? "client"
-                      : event.target.value === "computed"
-                      ? "computed"
-                      : "form"
-                  )
-                }
-              >
-                {" "}
-                <option value="form">Form Data</option>{" "}
-                <option value="client">Client Data</option>{" "}
-                <option value="computed">Computed tokens</option>{" "}
-              </select>{" "}
-            </label>{" "}
-            <label className="rjsf-builder__field">
-              {" "}
-              <span>Search token</span>{" "}
-              <input
-                className="rjsf-builder__input"
-                placeholder="Search token..."
-                value={tokenSearch}
-                onChange={(event) => setTokenSearch(event.target.value)}
-              />{" "}
-            </label>{" "}
-          </div>{" "}
-          <div className="rjsf-builder__help">
-            {" "}
-            Token syntax matches field templates: <code>{`{token_key}`}</code>,{" "}
-            <code>{`{%token_key%}`}</code>, and <code>{`{!token_key!}`}</code>{" "}
-            for raw HTML.{" "}
-          </div>{" "}
-          {recentTokenOptions.length ? (
-            <div className="rjsf-builder__token-picker-recents">
-              {" "}
-              {recentTokenOptions.map((option) => (
-                <button
-                  key={`document-recent-token-${option.key}`}
-                  type="button"
-                  className="rjsf-builder__token-chip"
-                  onClick={() => onPickDocumentTemplateToken(option.key)}
-                  title={`Insert {${option.key}}`}
-                >
-                  {" "}
-                  <code>{`{${option.key}}`}</code>{" "}
-                </button>
-              ))}{" "}
-            </div>
-          ) : null}{" "}
-          <div className="rjsf-builder__token-picker-results">
-            {" "}
-            {filteredTokenOptions.length ? (
-              filteredTokenOptions.map((option) => (
-                <button
-                  key={`document-token-${option.key}`}
-                  type="button"
-                  className="rjsf-builder__token-picker-item"
-                  onClick={() => onPickDocumentTemplateToken(option.key)}
-                  title={`Insert {${option.key}}`}
-                >
-                  {" "}
-                  <span>
-                    {option.label}
-                  </span> <code>{`{${option.key}}`}</code>{" "}
-                </button>
-              ))
-            ) : (
-              <div className="rjsf-builder__token-picker-empty">
-                {tokenPickerSource === "client"
-                  ? "No client tokens available."
-                  : tokenPickerSource === "computed"
-                  ? "No computed tokens available."
-                  : "No matching form tokens."}
-              </div>
-            )}{" "}
-          </div>{" "}
-        </div>{" "}
-        <div className="rjsf-builder__block rjsf-builder__document-output-editors">
-          {" "}
-          <label className="rjsf-builder__field">
-            {" "}
-            <span className="rjsf-builder__field-label-row">
-              {" "}
-              <span>PDF header template</span>{" "}
-              <button
-                type="button"
-                className="rjsf-builder__button rjsf-builder__button--small"
-                disabled={!hasExplicitPdfHeaderTemplate(definition)}
-                onClick={() =>
-                  updateDefinition((current) => ({
-                    ...current,
-                    pdfHeaderTemplate: undefined
-                  }))
-                }
-              >
-                {" "}
-                Reset{" "}
-              </button>{" "}
-            </span>{" "}
-            <textarea
-              ref={pdfHeaderTemplateTextareaRef}
-              className="rjsf-builder__input rjsf-builder__input--multiline rjsf-builder__template-editor"
-              value={formPdfHeaderTemplateValue}
-              placeholder="Optional HTML/text inserted below the form title block."
-              onFocus={() => setDocumentTemplateTarget("header")}
-              onChange={(event) =>
-                updateDefinition((current) => ({
-                  ...current,
-                  pdfHeaderTemplate: event.target.value
-                }))
-              }
-            />{" "}
-          </label>{" "}
-          <label className="rjsf-builder__toggle">
-            {" "}
-            <input
-              type="checkbox"
-              checked={Boolean(definition.hidePdfHeaderIfEmpty)}
-              onChange={(event) =>
-                updateDefinition((current) => ({
-                  ...current,
-                  hidePdfHeaderIfEmpty: event.target.checked
-                }))
-              }
-            />{" "}
-            <span>Hide PDF header if empty</span>{" "}
-          </label>{" "}
-          <label className="rjsf-builder__field">
-            {" "}
-            <span className="rjsf-builder__field-label-row">
-              {" "}
-              <span>PDF footer template</span>{" "}
-              <button
-                type="button"
-                className="rjsf-builder__button rjsf-builder__button--small"
-                disabled={!hasExplicitPdfFooterTemplate(definition)}
-                onClick={() =>
-                  updateDefinition((current) => ({
-                    ...current,
-                    pdfFooterTemplate: undefined
-                  }))
-                }
-              >
-                {" "}
-                Reset{" "}
-              </button>{" "}
-            </span>{" "}
-            <textarea
-              ref={pdfFooterTemplateTextareaRef}
-              className="rjsf-builder__input rjsf-builder__input--multiline rjsf-builder__template-editor"
-              value={formPdfFooterTemplateValue}
-              placeholder="Optional HTML/text inserted after the form body."
-              onFocus={() => setDocumentTemplateTarget("footer")}
-              onChange={(event) =>
-                updateDefinition((current) => ({
-                  ...current,
-                  pdfFooterTemplate: event.target.value
-                }))
-              }
-            />{" "}
-          </label>{" "}
-          <label className="rjsf-builder__toggle">
-            {" "}
-            <input
-              type="checkbox"
-              checked={Boolean(definition.hidePdfFooterIfEmpty)}
-              onChange={(event) =>
-                updateDefinition((current) => ({
-                  ...current,
-                  hidePdfFooterIfEmpty: event.target.checked
-                }))
-              }
-            />{" "}
-            <span>Hide PDF footer if empty</span>{" "}
-          </label>{" "}
-          <label className="rjsf-builder__toggle">
-            {" "}
-            <input
-              type="checkbox"
-              checked={Boolean(definition.hidePdfTitleBlock)}
-              onChange={(event) =>
-                updateDefinition((current) => ({
-                  ...current,
-                  hidePdfTitleBlock: event.target.checked
-                }))
-              }
-            />{" "}
-            <span>Hide form title and description</span>{" "}
-          </label>{" "}
-        </div>{" "}
-        </Fragment>
-        ) : null}{" "}
-      </div>{" "}
-      <div className="rjsf-builder__document-output-preview">
-        {" "}
-        <div className="rjsf-builder__token-preview">
-          <div className="rjsf-builder__token-preview-title">
-            Document preview
-          </div>
-          <div className="rjsf-builder__help">
-            What Preview mode and the PDF show, with the Document style applied
-            and the answers currently in the Preview tab.
-          </div>
-          {hasMeaningfulHtml(documentPreviewBodyHtml) ? (
-            <div
-              className="rjsf-builder__document-preview-body rjsf-builder__output-style-preview"
-              dangerouslySetInnerHTML={htmlProp(
-                (props.viewMode === "designer"
-                  ? designerPrintTitleHtml(definition.title)
-                  : "") + documentPreviewBodyHtml
-              )}
-            />
-          ) : (
-            <div className="rjsf-builder__help">
-              Nothing to print yet. Add fields, or fill in the Preview tab to
-              see answers here.
-            </div>
-          )}
-        </div>{" "}
-      </div>{" "}
-    </div>
+  // Output settings (0.25.0, OLA-2131 D5): the Document style rows of the old
+  // Document output tab as compact selects, in a popover beside Template
+  // settings. Same builderOptions, values and labels; saved with the template.
+  const outputSettingsGroups: Array<{
+    title: string;
+    name: string;
+    value: string;
+    choices: string[][];
+    apply: (next: string) => void;
+  }> = [
+    {
+      title: "Answer placement",
+      name: "outputLayout",
+      value: outputStyleOptions.outputLayout,
+      choices: (["beside", "above", "below", "inline"] as OutputLayout[]).map(
+        (layout) => [layout, OUTPUT_LAYOUT_LABELS[layout]]
+      ),
+      apply: (next: string) =>
+        updateBuilderOptions((options) => ({
+          ...options,
+          outputLayout: next as OutputLayout
+        }))
+    },
+    {
+      title: "Spacing",
+      name: "outputDensity",
+      value: outputStyleOptions.outputDensity,
+      choices: [
+        ["compact", "Compact"],
+        ["standard", "A little more"],
+        ["spacious", "Spacious"]
+      ],
+      apply: (next: string) =>
+        updateBuilderOptions((options) => ({
+          ...options,
+          outputDensity: next as OutputDensity
+        }))
+    },
+    {
+      title: "Unanswered questions",
+      name: "outputUnanswered",
+      value: outputStyleOptions.outputUnanswered,
+      choices: (["dash", "hide"] as const).map((choice) => [
+        choice,
+        OUTPUT_UNANSWERED_LABELS[choice]
+      ]),
+      apply: (next: string) =>
+        updateBuilderOptions((options) => ({
+          ...options,
+          outputUnanswered: next === "hide" ? "hide" : "dash"
+        }))
+    },
+    {
+      title: "Section titles",
+      name: "outputGroupTitles",
+      value: outputStyleOptions.outputGroupTitles ? "show" : "hide",
+      choices: [
+        ["show", "Print as headings"],
+        ["hide", "Do not print"]
+      ],
+      apply: (next: string) =>
+        updateBuilderOptions((options) => ({
+          ...options,
+          outputGroupTitles: next === "show"
+        }))
+    }
+  ];
+  const outputSettingsControls = (
+    <Fragment>
+      <div className="rjsf-builder__help">
+        How answers print in the document and the PDF, for the whole template.
+        Wording you wrote yourself is left as written.
+      </div>
+      {outputSettingsGroups.map((group) => (
+        <label
+          className="rjsf-builder__toolbar-field rjsf-builder__toolbar-field--compact"
+          key={group.name}
+        >
+          <span>{group.title}</span>
+          <select
+            className="rjsf-builder__select rjsf-builder__select--compact"
+            value={group.value}
+            data-fs-output-setting={group.name}
+            onChange={(event) => group.apply(event.target.value)}
+          >
+            {group.choices.map(([choiceValue, choiceLabel]) => (
+              <option key={choiceValue} value={choiceValue}>
+                {choiceLabel}
+              </option>
+            ))}
+          </select>
+        </label>
+      ))}
+      <label className="rjsf-builder__toggle">
+        <input
+          type="checkbox"
+          checked={printNotesShown}
+          data-fs-output-notes=""
+          onChange={(event) => setPrintNotesShown(event.target.checked)}
+        />
+        <span>Show what does not print</span>
+      </label>
+    </Fragment>
   );
   const sectionCount = useMemo(
     () =>
@@ -18128,6 +18552,10 @@ function FormStudioBuilderMain(
   );
   const sectionSwitchableByKey = useMemo(
     () => buildSectionSwitchableMap(definition),
+    [definition]
+  );
+  const sectionTitleHiddenByKey = useMemo(
+    () => buildSectionTitleHiddenMap(definition),
     [definition]
   );
   const sectionVisibilityByKey = useMemo(
@@ -18192,6 +18620,10 @@ function FormStudioBuilderMain(
     > = {};
     // A repeat group is one prior answer: counted once, at its first member.
     const priorCounted = new Set<string>();
+    // Rows follow the shared group order (orderSectionGroups), so the rail
+    // reads like the form and the document (OLA-2131 E2: it used to follow
+    // the first appearance in the array, which a drag does not change).
+    const sectionRank = sectionRankByKey(components);
     // Counts run against viewerFormData (token prefill applied) so the rail
     // agrees with what the user sees before the first autosave lands.
     components.forEach((component, index) => {
@@ -18203,7 +18635,7 @@ function FormStudioBuilderMain(
           key: sectionKey,
           name: sectionName,
           count: 0,
-          order: index,
+          order: sectionRank.get(sectionKey) ?? index,
           trackableCount: 0,
           completedCount: 0,
           requiredCount: 0,
@@ -18337,8 +18769,8 @@ function FormStudioBuilderMain(
   // Wizard fill mode: one section per page. The active section key lives
   // here; the ObjectTemplate resolves ordering, renders the nav bar, and
   // calls back through formContext.wizard.onNavigate.
-  // Applies to the viewer and the Preview tab; the designer canvas always
-  // shows every section (it doesn't receive this context).
+  // Applies to the viewer and the canvas Preview; the designer canvas in
+  // Design always shows every section (it doesn't receive this context).
   const wizardEnabled = definition.builderOptions?.fillMode === "wizard";
   const [wizardSectionKey, setWizardSectionKey] = useState<string | null>(null);
   useEffect(() => {
@@ -18414,9 +18846,16 @@ function FormStudioBuilderMain(
       !hasOutputValue(component, viewerFormData),
     [viewerFormData, componentsByKey, isSectionSwitchHidden]
   );
+  // "Jump to next required" goes to the first missing answer as the form and
+  // the document list them (orderSectionGroups), not the raw array: after a
+  // group was dragged up, the array still has it further down (OLA-2131 E2).
+  const documentOrderedComponents = useMemo(
+    () => orderComponentsBySection(definition.components),
+    [definition.components]
+  );
   const firstMissingRequired = useMemo(
-    () => definition.components.find(isMissingRequired),
-    [definition.components, isMissingRequired]
+    () => documentOrderedComponents.find(isMissingRequired),
+    [documentOrderedComponents, isMissingRequired]
   );
   const jumpToNextRequired = useCallback(() => {
     const target = firstMissingRequired;
@@ -18750,15 +19189,18 @@ function FormStudioBuilderMain(
     () => buildContentBlockTokens(definition, formData, tokenContext),
     [definition, formData, tokenContext]
   );
-  const componentMetaByKey = useMemo(
-    () =>
-      definition.components.reduce((map, component, index) => {
+  const componentMetaByKey = useMemo(() => {
+    // The shared group order (orderSectionGroups): the form on screen lists
+    // its groups by this rank, as the rail and the document do.
+    const sectionRank = sectionRankByKey(definition.components);
+    return definition.components.reduce((map, component, index) => {
         map[component.key] = {
           id: component.id,
           orderIndex: index,
           section: component.section,
           sectionId: clean(component.sectionId) || undefined,
           sectionOrder: component.sectionOrder,
+          sectionRank: sectionRank.get(resolveComponentSectionKey(component)),
           sectionColumns: component.sectionColumns,
           sectionColumn: component.sectionColumn,
           sectionCollapsible: component.sectionCollapsible,
@@ -18771,9 +19213,8 @@ function FormStudioBuilderMain(
             isSignerPlace(component) && component.signPart === "initials"
         };
         return map;
-      }, {} as Record<string, { id?: string; orderIndex?: number; section?: string; sectionId?: string; sectionOrder?: number; sectionColumns?: number; sectionColumn?: number; sectionCollapsible?: boolean; sectionCollapsedByDefault?: boolean; columnSpan?: number; hasVisibilityRules?: boolean; sharedFieldRef?: string; owner?: string; initialsPlace?: boolean }>),
-    [definition.components]
-  );
+      }, {} as Record<string, { id?: string; orderIndex?: number; section?: string; sectionId?: string; sectionOrder?: number; sectionRank?: number; sectionColumns?: number; sectionColumn?: number; sectionCollapsible?: boolean; sectionCollapsedByDefault?: boolean; columnSpan?: number; hasVisibilityRules?: boolean; sharedFieldRef?: string; owner?: string; initialsPlace?: boolean }>);
+  }, [definition.components]);
   const viewerLiveValues = useMemo<FsLiveValues>(
     () => ({
       contentBlockTokens: contentBlockTokenValues,
@@ -19353,12 +19794,20 @@ function FormStudioBuilderMain(
         return current;
       }
       const clone = current.components[index];
-      const duplicate: FormComponent = {
-        ...(JSON.parse(JSON.stringify(clone)) as FormComponent),
-        id: makeId("cmp"),
-        key: makeUniqueKey(clone.key, current.components),
-        label: `${clone.label} Copy`
-      };
+      // The copy is a question of its own (OLA-2131 D2): its wording prints
+      // its own answer, and it is not the shared field the original is
+      // bound to (a shared field is on a template once, under its own key).
+      const duplicate = retargetOwnOutputTokens(
+        {
+          ...(JSON.parse(JSON.stringify(clone)) as FormComponent),
+          id: makeId("cmp"),
+          key: makeUniqueKey(clone.key, current.components),
+          label: `${clone.label} Copy`,
+          sharedFieldRef: undefined
+        },
+        clone.key,
+        current.components
+      );
       setSelectedId(duplicate.id);
       const next = [...current.components];
       next.splice(index + 1, 0, duplicate);
@@ -19455,11 +19904,25 @@ function FormStudioBuilderMain(
     }
     updateDefinition((current) => {
       const normalized = normalizeComponent(raw, current.components.length);
-      const pasted: FormComponent = {
-        ...normalized,
-        id: makeId("cmp"),
-        key: makeUniqueKey(normalized.key, current.components)
-      };
+      // A shared field is on a template once: a second copy is a plain field.
+      const sharedRef = clean(normalized.sharedFieldRef);
+      const sharedTaken =
+        Boolean(sharedRef) &&
+        current.components.some(
+          (component) => clean(component.sharedFieldRef) === sharedRef
+        );
+      // A key that had to change takes the field's own wording with it
+      // (OLA-2131 D2).
+      const pasted = retargetOwnOutputTokens(
+        {
+          ...normalized,
+          id: makeId("cmp"),
+          key: makeUniqueKey(normalized.key, current.components),
+          ...(sharedTaken ? { sharedFieldRef: undefined } : {})
+        },
+        normalized.key,
+        current.components
+      );
       const selectedIndex = current.components.findIndex(
         (component) => component.id === selectedIdRef.current
       );
@@ -19945,8 +20408,9 @@ function FormStudioBuilderMain(
             };
             const rest = [...current.components];
             rest.splice(index, 1);
-            // Keep the raw array position aligned with the visual position:
-            // narrative document output renders in array order.
+            // Keep the raw array position aligned with the visual position
+            // (tidy JSON; the group order itself comes from the sectionOrder
+            // stamps placeGroupBefore writes, see orderSectionGroups).
             const targetIndex = beforeSectionKey
               ? rest.findIndex(
                   (component) =>
@@ -20021,7 +20485,8 @@ function FormStudioBuilderMain(
         !hasSectionOrderUpdate &&
         updates.sectionCollapsible == null &&
         updates.sectionCollapsedByDefault == null &&
-        updates.sectionSwitchEnabled == null
+        updates.sectionSwitchEnabled == null &&
+        updates.sectionTitleHidden == null
       ) {
         return;
       }
@@ -20058,13 +20523,19 @@ function FormStudioBuilderMain(
             updates.sectionSwitchEnabled == null
               ? Boolean(component.sectionSwitchEnabled)
               : updates.sectionSwitchEnabled;
+          const nextSectionTitleHidden =
+            updates.sectionTitleHidden == null
+              ? Boolean(component.sectionTitleHidden)
+              : updates.sectionTitleHidden;
           if (
             (component.section || "") === (nextSection || "") &&
             component.sectionOrder === nextSectionOrder &&
             Boolean(component.sectionCollapsible) === nextSectionCollapsible &&
             Boolean(component.sectionCollapsedByDefault) ===
               nextSectionCollapsedByDefault &&
-            Boolean(component.sectionSwitchEnabled) === nextSectionSwitchEnabled
+            Boolean(component.sectionSwitchEnabled) ===
+              nextSectionSwitchEnabled &&
+            Boolean(component.sectionTitleHidden) === nextSectionTitleHidden
           ) {
             return component;
           }
@@ -20082,7 +20553,8 @@ function FormStudioBuilderMain(
             sectionOrder: nextSectionOrder,
             sectionCollapsible: nextSectionCollapsible,
             sectionCollapsedByDefault: nextSectionCollapsedByDefault,
-            sectionSwitchEnabled: nextSectionSwitchEnabled
+            sectionSwitchEnabled: nextSectionSwitchEnabled,
+            sectionTitleHidden: nextSectionTitleHidden || undefined
           };
         });
         return changed ? { ...current, components: nextComponents } : current;
@@ -20523,9 +20995,17 @@ function FormStudioBuilderMain(
         : computeDesignerInsights(
             definition.components,
             designerKnownTokens,
-            formSigners
+            formSigners,
+            outputStyleOptions.outputGroupTitles ? definition.title : ""
           ),
-    [viewModeIsViewer, definition.components, designerKnownTokens, formSigners]
+    [
+      viewModeIsViewer,
+      definition.components,
+      definition.title,
+      outputStyleOptions.outputGroupTitles,
+      designerKnownTokens,
+      formSigners
+    ]
   );
   const designerProblems = designerInsights.problems;
   const designerRelationByKey = useMemo<
@@ -20628,17 +21108,67 @@ function FormStudioBuilderMain(
       setProblemIndex(-1);
     }
   }, [designerProblems, goToDesignerComponent]);
+  // A problem's one-click fix (Problems list). The problem leaves the list
+  // once the definition no longer has it.
+  const fixDesignerProblem = useCallback(
+    (problem: DesignerProblem) => {
+      if (problem.kind === "wordingOtherField") {
+        updateDefinition((current) =>
+          pointWordingAtField(current, problem.componentId)
+        );
+        setProblemIndex(-1);
+      }
+      if (problem.kind === "wordingEmpty") {
+        updateDefinition((current) => ({
+          ...current,
+          components: current.components.map((component) =>
+            component.id === problem.componentId
+              ? { ...component, documentOutputTemplate: undefined }
+              : component
+          )
+        }));
+        setProblemIndex(-1);
+      }
+      if (problem.kind === "sectionTitleRepeats") {
+        updateDefinition((current) => {
+          const of = current.components.find(
+            (component) => component.id === problem.componentId
+          );
+          if (!of) {
+            return current;
+          }
+          const sectionKey = resolveComponentSectionKey(of);
+          return {
+            ...current,
+            components: current.components.map((component) =>
+              resolveComponentSectionKey(component) === sectionKey
+                ? { ...component, sectionTitleHidden: true }
+                : component
+            )
+          };
+        });
+        setProblemIndex(-1);
+      }
+    },
+    [updateDefinition]
+  );
   const onDesignerSaveClick = useCallback(() => {
     // Save is never blocked by Check; it only turns the problem marks on.
     setCheckActive(true);
     onSaveClick();
   }, [onSaveClick]);
-  // Preview (Design | Preview in the canvas, and the Preview tab): answers
-  // stay in this component's state. Nothing here calls persist.
+  // Preview (Design | Preview in the canvas; 0.25.0: the only Preview, the
+  // Preview tab is gone): answers stay in this component's state. Nothing
+  // here calls persist.
   const previewActive =
-    !viewModeIsViewer &&
-    (builderTab === "preview" ||
-      (builderTab === "designer" && canvasMode === "preview"));
+    !viewModeIsViewer && builderTab === "designer" && canvasMode === "preview";
+  // Opening Output settings shows what they change: the canvas goes to
+  // Preview, as Printed output.
+  const showPrintedOutput = useCallback(() => {
+    setBuilderTab("designer");
+    setCanvasMode("preview");
+    setPreviewAs("print");
+  }, []);
   const previewFormMode = previewActive && previewAs !== "print";
   const previewDefinition = useMemo<FormDefinition>(() => {
     if (!previewActive || previewAs !== "client" || !staffOnlyIds.size) {
@@ -20722,7 +21252,8 @@ function FormStudioBuilderMain(
             tokenContext,
             systemSectionHtmlBySlot,
             undefined,
-            false
+            // Output settings > Show what does not print (0.25.0)
+            printNotesShown
           )
         : "",
     [
@@ -20731,7 +21262,8 @@ function FormStudioBuilderMain(
       definition,
       previewAnswers,
       tokenContext,
-      systemSectionHtmlBySlot
+      systemSectionHtmlBySlot,
+      printNotesShown
     ]
   );
   // Hooks stay above the viewer's early returns further down.
@@ -20982,7 +21514,8 @@ function FormStudioBuilderMain(
     root.querySelectorAll<HTMLElement>("[inert]").forEach((field) => {
       if (
         field.classList.contains("rjsf-field") &&
-        !field.classList.contains("rjsf-builder__field--locked")
+        (!hasLockedFields ||
+          !field.classList.contains("rjsf-builder__field--locked"))
       ) {
         field.removeAttribute("inert");
       }
@@ -21030,6 +21563,7 @@ function FormStudioBuilderMain(
       if (!normalizedKey) {
         return;
       }
+      flushQueuedAnswers();
       const current = parseSectionVisibilityMap(
         formDataRef.current[SECTION_VISIBILITY_DATA_KEY]
       );
@@ -21127,16 +21661,25 @@ function FormStudioBuilderMain(
     () => () => fsRailBus.remove(instanceIdPrefix),
     [instanceIdPrefix]
   );
+  // 0.25.0 (OLA-2131): while the canvas shows Preview, the toolbox and the
+  // properties columns are left out; the preview gets the whole width.
+  const canvasOnly = previewActive && showPreviewPanel;
+  const showToolboxColumn = showLeftPanel && !canvasOnly;
+  const showPropertiesColumn = showRightPanel && !canvasOnly;
   const layoutColumns = [
-    showLeftPanel
+    showToolboxColumn
       ? leftPanelCollapsed
         ? "42px"
         : isViewer
         ? "minmax(220px, 280px)"
         : "240px" // designer toolbox: the same width as the PDF form designer's (0.18.2)
       : "",
-    showPreviewPanel ? "minmax(460px, 1fr)" : "",
-    showRightPanel
+    showPreviewPanel
+      ? canvasOnly
+        ? "minmax(0, 1fr)"
+        : "minmax(460px, 1fr)"
+      : "",
+    showPropertiesColumn
       ? rightPanelCollapsed
         ? "42px"
         : "minmax(340px, 440px)"
@@ -21146,9 +21689,10 @@ function FormStudioBuilderMain(
     .join(" ");
   const layoutClassName = [
     "rjsf-builder__layout",
-    !showLeftPanel ? "rjsf-builder__layout--no-left" : "",
+    !showToolboxColumn ? "rjsf-builder__layout--no-left" : "",
     !showPreviewPanel ? "rjsf-builder__layout--no-preview" : "",
-    !showRightPanel ? "rjsf-builder__layout--no-right" : ""
+    !showPropertiesColumn ? "rjsf-builder__layout--no-right" : "",
+    canvasOnly ? "rjsf-builder__layout--canvas-only" : ""
   ]
     .filter(Boolean)
     .join(" ");
@@ -21321,22 +21865,6 @@ function FormStudioBuilderMain(
   // Phone-width viewer: the sections rail renders as sticky chips and ignores
   // the collapsed state (there is no rail column to collapse into).
   const viewerNavCollapsed = leftPanelCollapsed && !isPhoneBuilder;
-  const formDescriptionField = !isViewer ? (
-    <label className="rjsf-builder__toolbar-field rjsf-builder__toolbar-field--wide">
-      {" "}
-      <span>Template description</span>{" "}
-      <input
-        className="rjsf-builder__input"
-        value={definition.description || ""}
-        onChange={(event) =>
-          updateDefinition((current) => ({
-            ...current,
-            description: event.target.value
-          }))
-        }
-      />{" "}
-    </label>
-  ) : null;
   const formTitleField = (
     <label className="rjsf-builder__toolbar-field">
       {" "}
@@ -21353,9 +21881,31 @@ function FormStudioBuilderMain(
       />{" "}
     </label>
   );
+  // 0.26.0 (OLA-2139): "Template title on the document" sits with the other
+  // template settings. The setting itself stays the page's own checkbox
+  // (.fs-dsg-printtitle in the same .fs-designer block, saved by the page);
+  // this box shows its state and clicks it. No such checkbox, no box here.
+  const printTitleField =
+    !isViewer && formSettingsOpen && printTitleInput() ? (
+      <label className="rjsf-builder__toggle" data-fs-print-title="">
+        <input
+          type="checkbox"
+          checked={printTitleChecked}
+          onChange={() => {
+            const input = printTitleInput();
+            if (input) {
+              input.click();
+              setPrintTitleChecked(input.checked);
+            }
+          }}
+        />{" "}
+        Template title on the document
+      </label>
+    ) : null;
   // ---- Design | Preview (canvas head) and the preview itself (0.12.0) --------
-  // One preview for both entries: the Preview tab and the Preview button in the
-  // canvas. Answers live in previewAnswers only; nothing here persists.
+  // The canvas Preview (0.25.0: the Preview tab is gone; Output settings opens
+  // it as Printed output). Answers live in previewAnswers only; nothing here
+  // persists.
   const previewNote =
     previewAs === "client"
       ? "Client view, as in signing mode: questions marked Staff only are left out."
@@ -21377,8 +21927,10 @@ function FormStudioBuilderMain(
       ) : null}
       {previewAs === "print" ? (
         hasMeaningfulHtml(previewPrintHtml) ? (
+          // 0.25.0: a page of its own (white sheet, natural height), not the
+          // old Document output tab's boxed preview.
           <div
-            className="rjsf-builder__document-preview-body rjsf-builder__output-style-preview"
+            className="rjsf-builder__document-preview-body rjsf-builder__print-page"
             data-fs-preview-print=""
             dangerouslySetInnerHTML={htmlProp(
               (props.viewMode === "designer"
@@ -21393,11 +21945,12 @@ function FormStudioBuilderMain(
         )
       ) : previewSchema && previewUiSchema ? (
         <FsLiveContext.Provider value={previewLiveValues}>
-        <Form
+        <FillForm
           key={`preview-${previewAs}-${previewResetCount}`}
+          answersRev={answersRev}
           schema={previewSchema as any}
           uiSchema={previewUiSchema as any}
-          formData={previewFormData}
+          formData={queuedPreviewRef.current || previewFormData}
           validator={validator}
           idPrefix={`${instanceIdPrefix}_pv`}
           experimental_defaultFormStateBehavior={{
@@ -21412,7 +21965,7 @@ function FormStudioBuilderMain(
           showErrorList={false}
           transformErrors={transformValidationErrors}
           onChange={(event: any) =>
-            updatePreviewAnswers((event?.formData || {}) as JsonObject)
+            queuePreviewAnswers((event?.formData || {}) as JsonObject)
           }
         >
           {" "}
@@ -21422,7 +21975,7 @@ function FormStudioBuilderMain(
             tabIndex={-1}
             aria-hidden="true"
           />{" "}
-        </Form>
+        </FillForm>
         </FsLiveContext.Provider>
       ) : null}
     </div>
@@ -21544,6 +22097,7 @@ function FormStudioBuilderMain(
             className="rjsf-builder__button rjsf-builder__button--small"
             data-fs-preview-reset=""
             onClick={() => {
+              queuedPreviewRef.current = null;
               setPreviewAnswers({});
               setPreviewResetCount((count) => count + 1);
             }}
@@ -21701,76 +22255,36 @@ function FormStudioBuilderMain(
           </div>
         );
       })()}{" "}
+      {!isViewer && adminToolsHost
+        ? // Raw JSON, for Olari admins only (0.25.0): only on a page that
+          // offers the .fs-designer-admin host.
+          createPortal(
+            <div className="rjsf-builder-admin" data-fs-admin-tools="">
+              <button
+                type="button"
+                className="rjsf-builder-admin__json"
+                data-fs-json-entry=""
+                aria-pressed={builderTab === "json"}
+                title="Edit the template as JSON (Olari admins only)"
+                onClick={() => {
+                  if (builderTab === "json") {
+                    setBuilderTab("designer");
+                    setJsonMessage("");
+                    return;
+                  }
+                  loadJsonDraftFromCurrent();
+                  setBuilderTab("json");
+                }}
+              >
+                JSON
+              </button>
+            </div>,
+            adminToolsHost
+          )
+        : null}{" "}
       {!isViewer ? (
         <div className="rjsf-builder__topline">
           {" "}
-          <div
-            className="rjsf-builder__modes"
-            role="tablist"
-            aria-label="Builder modes"
-          >
-            {" "}
-            <button
-              type="button"
-              role="tab"
-              aria-selected={builderTab === "designer"}
-              className={`rjsf-builder__mode${
-                builderTab === "designer" ? " is-active" : ""
-              }`}
-              onClick={() => {
-                setBuilderTab("designer");
-                setJsonMessage("");
-              }}
-            >
-              {" "}
-              Designer{" "}
-            </button>{" "}
-            <button
-              type="button"
-              role="tab"
-              aria-selected={builderTab === "json"}
-              className={`rjsf-builder__mode${
-                builderTab === "json" ? " is-active" : ""
-              }`}
-              onClick={() => {
-                setBuilderTab("json");
-                loadJsonDraftFromCurrent();
-              }}
-            >
-              {" "}
-              JSON Editor{" "}
-            </button>{" "}
-            <button
-              type="button"
-              role="tab"
-              aria-selected={builderTab === "preview"}
-              className={`rjsf-builder__mode${
-                builderTab === "preview" ? " is-active" : ""
-              }`}
-              onClick={() => {
-                setBuilderTab("preview");
-                setJsonMessage("");
-              }}
-            >
-              {" "}
-              Preview{" "}
-            </button>{" "}
-            <button
-              type="button"
-              role="tab"
-              aria-selected={builderTab === "documentOutput"}
-              className={`rjsf-builder__mode${
-                builderTab === "documentOutput" ? " is-active" : ""
-              }`}
-              onClick={() => {
-                setBuilderTab("documentOutput");
-                setJsonMessage("");
-              }}
-            >
-              {" "}
-              Document Output{" "}
-            </button>{" "}
-          </div>{" "}
           <div
             className="rjsf-builder__toolbar-settings rjsf-builder__toolbar-settings--topline"
             ref={formSettingsRef}
@@ -21781,7 +22295,7 @@ function FormStudioBuilderMain(
               aria-expanded={formSettingsOpen}
               aria-haspopup="true"
               data-fs-form-settings=""
-              title="Template title and description, label layout, fill mode, snapping"
+              title="Template title, label layout, fill mode, snapping"
               onClick={() => setFormSettingsOpen((current) => !current)}
             >
               Template settings ▾
@@ -21789,8 +22303,37 @@ function FormStudioBuilderMain(
             {formSettingsOpen ? (
               <div className="rjsf-builder__toolbar-settings-pop">
                 {formTitleField}
-                {formDescriptionField}
+                {printTitleField}
                 {formSettingsControls}
+              </div>
+            ) : null}
+          </div>{" "}
+          <div
+            className="rjsf-builder__toolbar-settings rjsf-builder__toolbar-settings--topline"
+            ref={outputSettingsRef}
+          >
+            <button
+              type="button"
+              className="rjsf-builder__button"
+              aria-expanded={outputSettingsOpen}
+              aria-haspopup="true"
+              data-fs-output-settings=""
+              title="How the document prints: answer placement, spacing, unanswered questions, section titles"
+              onClick={() => {
+                if (!outputSettingsOpen) {
+                  showPrintedOutput();
+                }
+                setOutputSettingsOpen(!outputSettingsOpen);
+              }}
+            >
+              Output settings ▾
+            </button>
+            {outputSettingsOpen ? (
+              <div
+                className="rjsf-builder__toolbar-settings-pop"
+                data-fs-output-settings-pop=""
+              >
+                {outputSettingsControls}
               </div>
             ) : null}
           </div>{" "}
@@ -21943,6 +22486,12 @@ function FormStudioBuilderMain(
           ) : null}{" "}
           <div className="rjsf-builder__viewer" ref={viewerFillRef}>
             {isViewer ? <FsPageRail instanceId={instanceIdPrefix} /> : null}
+            {saveTrouble ? (
+              <div className="rjsf-builder__save-trouble" role="alert">
+                Not saved yet. Your answers are still here, and saving is tried
+                again. Keep this page open.
+              </div>
+            ) : null}
             {/* in-viewer "Jump to next required" bar removed 2026-08-12: the
                 FormStudio editor page renders its own jump button in the
                 Sections panel, so this one was a duplicate (Bill request). */}
@@ -21990,10 +22539,11 @@ function FormStudioBuilderMain(
             ) : null}
             <FsLiveContext.Provider value={viewerLiveValues}>
             <FsPriorContext.Provider value={priorFieldValues}>
-            <Form
+            <FillForm
+              answersRev={answersRev}
               schema={schema as any}
               uiSchema={uiSchema as any}
-              formData={rjsfViewerFormData}
+              formData={queuedAnswersRef.current || rjsfViewerFormData}
               validator={validator}
               idPrefix={instanceIdPrefix}
               experimental_defaultFormStateBehavior={{
@@ -22059,11 +22609,18 @@ function FormStudioBuilderMain(
               onChange={(event: any) => {
                 const nextData = (event?.formData || {}) as JsonObject;
                 if (
+                  !queuedAnswersRef.current &&
+                  !unrenderedAnswersRef.current &&
                   JSON.stringify(nextData) === JSON.stringify(rjsfViewerFormData)
                 ) {
                   return;
                 }
-                updateFormData(nextData);
+                if (definitionRef.current !== definition) {
+                  // The form filling in its own blanks as a document loads:
+                  // opening a document must not write answers.
+                  return;
+                }
+                queueAnswers(nextData);
               }}
             >
               {" "}
@@ -22073,7 +22630,7 @@ function FormStudioBuilderMain(
                 tabIndex={-1}
                 aria-hidden="true"
               />{" "}
-            </Form>
+            </FillForm>
             </FsPriorContext.Provider>
             </FsLiveContext.Provider>{" "}
             {viewerSnippets.length ? (
@@ -22090,8 +22647,24 @@ function FormStudioBuilderMain(
           </div>{" "}
         </div>
       ) : builderTab === "json" ? (
-        <div className="rjsf-builder__json">
-          {" "}
+        <div className="rjsf-builder__json" data-fs-json-view="">
+          <div className="rjsf-builder__json-head">
+            <button
+              type="button"
+              className="rjsf-builder__button"
+              data-fs-json-back=""
+              onClick={() => {
+                setBuilderTab("designer");
+                setJsonMessage("");
+              }}
+            >
+              Back to the designer
+            </button>
+            <span className="rjsf-builder__help">
+              Raw template JSON (Olari admins only). Apply JSON replaces the
+              template in the designer; Undo takes it back.
+            </span>
+          </div>{" "}
           <section className="rjsf-builder__panel">
             {" "}
             <div className="rjsf-builder__title">Template definition JSON</div>{" "}
@@ -22165,29 +22738,12 @@ function FormStudioBuilderMain(
             />{" "}
           </section>{" "}
         </div>
-      ) : builderTab === "preview" ? (
-        <section className="rjsf-builder__panel rjsf-builder__panel--preview-full">
-          {" "}
-          <div className="rjsf-builder__title">Preview</div>{" "}
-          {canvasHead}{" "}
-          <div className="rjsf-builder__help">
-            {" "}
-            End-user preview using the same RJSF schema/uiSchema output. The
-            answers here are only for trying the form out: they are not saved.{" "}
-          </div>{" "}
-          {previewCanvas}{" "}
-        </section>
-      ) : builderTab === "documentOutput" ? (
-        <section className="rjsf-builder__panel rjsf-builder__panel--preview-full">
-          {" "}
-          {documentOutputWorkspace}{" "}
-        </section>
       ) : (
         <Fragment>
           {" "}
           <div className={layoutClassName} style={layoutStyle}>
             {" "}
-            {showLeftPanel ? (
+            {showToolboxColumn ? (
               <aside
                 className={`rjsf-builder__panel rjsf-builder__panel--left${
                   leftPanelCollapsed ? " is-collapsed" : ""
@@ -22728,6 +23284,7 @@ function FormStudioBuilderMain(
                     previewDataGridKeys,
                     onPreviewOpenDataGridSettings: openDataGridSettingsByKey,
                     sectionSwitchableByKey,
+                    sectionTitleHiddenByKey,
                     sectionVisibilityByKey,
                     onSectionVisibilityChange,
                     systemTemplateSlotRenderers,
@@ -22780,7 +23337,7 @@ function FormStudioBuilderMain(
                 )}
               </section>
             ) : null}{" "}
-            {showRightPanel ? (
+            {showPropertiesColumn ? (
               <aside
                 className={`rjsf-builder__panel rjsf-builder__panel--right${
                   rightPanelCollapsed ? " is-collapsed" : ""
@@ -22918,6 +23475,10 @@ function FormStudioBuilderMain(
                             <button
                               type="button"
                               className={`rjsf-builder__rail-item rjsf-builder__rail-item--problem${
+                                problem.severity === "warning"
+                                  ? " rjsf-builder__rail-item--warning"
+                                  : ""
+                              }${
                                 problemIndex === index ? " is-selected" : ""
                               }`}
                               data-fs-problem-entry={problem.key}
@@ -22934,6 +23495,17 @@ function FormStudioBuilderMain(
                                 {problem.text}
                               </span>
                             </button>
+                            {problem.fix ? (
+                              <button
+                                type="button"
+                                className="rjsf-builder__rail-fix"
+                                data-fs-problem-fix={problem.kind}
+                                title={problem.fix.title}
+                                onClick={() => fixDesignerProblem(problem)}
+                              >
+                                {problem.fix.label}
+                              </button>
+                            ) : null}
                           </li>
                         ))}
                       </ul>
@@ -23045,14 +23617,19 @@ function FormStudioBuilderMain(
                                 components: current.components.map(
                                   (component) =>
                                     component.id === selectedComponent.id
-                                      ? {
-                                          ...component,
-                                          key: makeUniqueKey(
-                                            raw,
-                                            current.components,
-                                            component.id
-                                          )
-                                        }
+                                      ? // Its own wording follows the new key.
+                                        retargetOwnOutputTokens(
+                                          {
+                                            ...component,
+                                            key: makeUniqueKey(
+                                              raw,
+                                              current.components,
+                                              component.id
+                                            )
+                                          },
+                                          component.key,
+                                          current.components
+                                        )
                                       : component
                                 )
                               }));
@@ -27569,17 +28146,25 @@ function FormStudioBuilderMain(
                                       ...next,
                                       ...clones
                                     ]);
-                                    clones.push({
-                                      ...source,
-                                      id: makeId("cmp"),
-                                      key,
-                                      label: labelText,
-                                      // Identity-bound and value fields must not
-                                      // be copied into battery clones.
-                                      sharedFieldRef: undefined,
-                                      prefillTokenKey: undefined,
-                                      defaultValue: undefined
-                                    });
+                                    // Each clone's wording prints its own
+                                    // answer, not the source's (OLA-2131 D2).
+                                    clones.push(
+                                      retargetOwnOutputTokens(
+                                        {
+                                          ...source,
+                                          id: makeId("cmp"),
+                                          key,
+                                          label: labelText,
+                                          // Identity-bound and value fields must not
+                                          // be copied into battery clones.
+                                          sharedFieldRef: undefined,
+                                          prefillTokenKey: undefined,
+                                          defaultValue: undefined
+                                        },
+                                        source.key,
+                                        [...next, ...clones]
+                                      )
+                                    );
                                   });
                                   next.splice(sourceIndex + 1, 0, ...clones);
                                   return { ...current, components: next };

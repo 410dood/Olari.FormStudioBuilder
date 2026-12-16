@@ -148,6 +148,14 @@
                     <category>Events</category>
                     <description>Runs when definition or form data changes.</description>
                 </property>
+                <property key="savedAtAttr" type="attribute" required="false">
+                    <caption>Last saved</caption>
+                    <category>Data</category>
+                    <description>Viewer: date of the last save of the answers, for example the changed date. With this and On change set, the form saves itself: On change must store the answers, and a save counts only once this date has moved.</description>
+                    <attributeTypes>
+                        <attributeType name="DateTime" />
+                    </attributeTypes>
+                </property>
                 <property key="onSaveAction" type="action" required="false">
                     <caption>On save</caption>
                     <category>Events</category>

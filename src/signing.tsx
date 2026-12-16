@@ -2144,6 +2144,21 @@ function TurnRunner(props: {
       if (!stop || stop.kind === "fill") {
         return;
       }
+      const wasSigned = Boolean(doneRef.current[stop.uid]);
+      // 0.24.4: signing fixes the answers, so a required one comes first
+      const unanswered = wasSigned
+        ? -1
+        : stopsRef.current.findIndex(
+            (other) =>
+              other.kind === "fill" &&
+              other.required &&
+              !isDoneRef.current(other)
+          );
+      if (unanswered >= 0) {
+        goTo(unanswered);
+        setMessage("Please answer this question before you sign.");
+        return;
+      }
       const ink =
         stop.kind === "initials"
           ? initialsInkRef.current
@@ -2743,6 +2758,10 @@ function TurnRunner(props: {
   const sending = phase === "sending";
   const leaving = phase === "leaving";
   const busy = sending || leaving;
+  /* 0.24.4, the signer's own turn: from the first box signed the signer's
+     answers are fixed. Taking the signature back (a tap on a signed box) opens
+     them again. */
+  const fillsLocked = direct && Object.keys(done).length > 0;
   if (whole) {
     // the one signature for the document: the bar opens the small window
     return createPortal(
@@ -2792,6 +2811,16 @@ function TurnRunner(props: {
   const hint = ((): string => {
     if (!stop) {
       return "";
+    }
+    if (fillsLocked && stop.kind === "fill") {
+      // 0.24.4: also when everything is done, or Back onto an answer would
+      // only say "All set" beside a field that cannot be typed in
+      const locked = stop.question ? stop.question.label.trim() : "";
+      return `${
+        locked || "Your answer"
+      }: signed, so it can no longer be changed. To change it, tap your ${
+        noSignature ? "initials" : "signature"
+      } to take ${noSignature ? "them" : "it"} back.`;
     }
     if (direct && missing.length === 0 && upNext < 0 && isDone(stop)) {
       return "All set. Tap Next.";
@@ -2880,7 +2909,7 @@ function TurnRunner(props: {
                   <FillControl
                     question={item.question}
                     value={fillOf(item)}
-                    disabled={busy}
+                    disabled={busy || fillsLocked}
                     onChange={(next) => {
                       setMessage(null);
                       setFills((current) => ({ ...current, [item.uid]: next }));
@@ -2936,7 +2965,7 @@ function TurnRunner(props: {
                 key={stop.uid}
                 question={stop.question}
                 value={fillOf(stop)}
-                disabled={busy}
+                disabled={busy || fillsLocked}
                 onChange={(next) => {
                   setMessage(null);
                   setFills((current) => ({ ...current, [stop.uid]: next }));

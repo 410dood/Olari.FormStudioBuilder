@@ -99,36 +99,6 @@
   align-items: center;
 }
 
-.rjsf-builder__modes {
-  display: inline-flex;
-  gap: 6px;
-  padding: 4px;
-  background: #fff;
-  border: 1px solid var(--rb-border);
-  border-radius: 11px;
-}
-
-.rjsf-builder__mode {
-  border: 1px solid transparent;
-  background: transparent;
-  color: var(--rb-muted);
-  font-size: 12px;
-  font-weight: 700;
-  padding: 6px 10px;
-  border-radius: 8px;
-  cursor: pointer;
-}
-
-.rjsf-builder__mode:hover {
-  color: var(--rb-accent);
-}
-
-.rjsf-builder__mode.is-active {
-  border-color: rgba(47, 111, 235, 0.25);
-  background: rgba(47, 111, 235, 0.1);
-  color: var(--rb-accent-strong);
-}
-
 .rjsf-builder__stats {
   display: flex;
   align-items: center;
@@ -258,11 +228,6 @@
   overflow-y: auto;
   overflow-x: hidden;
   scrollbar-gutter: stable;
-}
-
-.rjsf-builder__panel--preview-full {
-  margin-top: 12px;
-  min-height: 580px;
 }
 
 .rjsf-builder__json {
@@ -610,122 +575,6 @@
   .rjsf-builder__button--small {
   flex: 0 0 auto;
   white-space: nowrap;
-}
-
-.rjsf-builder__token-preview {
-  border: 1px solid var(--rb-border);
-  border-radius: 10px;
-  background: #fff;
-  padding: 10px;
-  display: grid;
-  gap: 8px;
-}
-
-.rjsf-builder__token-preview-title {
-  font-size: 12px;
-  font-weight: 700;
-  color: var(--rb-text);
-}
-
-.rjsf-builder__token-preview-body {
-  display: grid;
-  gap: 8px;
-}
-
-.rjsf-builder__token-preview-tabs {
-  display: flex;
-  gap: 6px;
-  align-items: center;
-}
-
-.rjsf-builder__token-preview-tab {
-  min-width: 84px;
-}
-
-.rjsf-builder__token-preview-tab.is-active {
-  border-color: var(--rb-accent);
-  color: var(--rb-accent-strong);
-  background: rgba(47, 111, 235, 0.08);
-}
-
-.rjsf-builder__token-preview-output {
-  min-height: 96px;
-  font-family: "Consolas", "Courier New", monospace;
-  font-size: 12px;
-}
-
-.rjsf-builder__token-preview-frame {
-  width: 100%;
-  min-height: 720px;
-  border: 1px solid var(--rb-border);
-  border-radius: 8px;
-  background: #ffffff;
-}
-
-.rjsf-builder__document-output-layout {
-  display: grid;
-  gap: 14px;
-  grid-template-columns: minmax(320px, 420px) minmax(0, 1fr);
-  align-items: start;
-}
-
-.rjsf-builder__document-output-config,
-.rjsf-builder__document-output-preview {
-  display: grid;
-  gap: 12px;
-  min-width: 0;
-  align-content: start;
-}
-
-.rjsf-builder__document-output-editors {
-  padding: 10px;
-  border: 1px solid var(--rb-border);
-  border-radius: 10px;
-  background: #fff;
-}
-
-.rjsf-builder__token-preview-rendered {
-  border: 1px solid var(--rb-border);
-  border-radius: 8px;
-  background: #fff;
-  padding: 10px;
-  min-height: 96px;
-  font-size: 13px;
-  line-height: 1.45;
-  color: var(--rb-text);
-}
-
-.rjsf-builder__token-preview-rendered p {
-  margin: 0 0 8px;
-}
-
-.rjsf-builder__token-preview-rendered p:last-child {
-  margin-bottom: 0;
-}
-
-.rjsf-builder__token-preview-tokens {
-  display: grid;
-  gap: 6px;
-}
-
-.rjsf-builder__token-preview-token {
-  display: grid;
-  gap: 4px;
-  border: 1px solid var(--rb-border);
-  border-radius: 8px;
-  padding: 6px 8px;
-  background: #f8faff;
-}
-
-.rjsf-builder__token-preview-token code {
-  font-size: 12px;
-  color: #1f57c9;
-}
-
-.rjsf-builder__token-preview-token span {
-  font-size: 12px;
-  color: var(--rb-text);
-  word-break: break-word;
 }
 
 .rjsf-builder__component {
@@ -1909,8 +1758,7 @@ input.rjsf-builder__num-stepper-input::-webkit-inner-spin-button {
 }
 
 .rjsf-builder__viewer form,
-.rjsf-builder__panel--preview form,
-.rjsf-builder__panel--preview-full form {
+.rjsf-builder__panel--preview form {
   display: grid;
   gap: 8px;
 }
@@ -1928,9 +1776,7 @@ input.rjsf-builder__num-stepper-input::-webkit-inner-spin-button {
 .rjsf-builder__viewer form,
 .rjsf-builder__viewer .rjsf-builder__object,
 .rjsf-builder__panel--preview form,
-.rjsf-builder__panel--preview .rjsf-builder__object,
-.rjsf-builder__panel--preview-full form,
-.rjsf-builder__panel--preview-full .rjsf-builder__object {
+.rjsf-builder__panel--preview .rjsf-builder__object {
   gap: 2px;
 }
 
@@ -1939,10 +1785,7 @@ input.rjsf-builder__num-stepper-input::-webkit-inner-spin-button {
 .rjsf-builder__viewer textarea,
 .rjsf-builder__panel--preview input:not([type="checkbox"]):not([type="radio"]),
 .rjsf-builder__panel--preview select,
-.rjsf-builder__panel--preview textarea,
-.rjsf-builder__panel--preview-full input:not([type="checkbox"]):not([type="radio"]),
-.rjsf-builder__panel--preview-full select,
-.rjsf-builder__panel--preview-full textarea {
+.rjsf-builder__panel--preview textarea {
   margin: 0 !important;
   padding: 3px 6px;
   min-height: 30px;
@@ -1950,8 +1793,7 @@ input.rjsf-builder__num-stepper-input::-webkit-inner-spin-button {
 }
 
 .rjsf-builder__viewer textarea,
-.rjsf-builder__panel--preview textarea,
-.rjsf-builder__panel--preview-full textarea {
+.rjsf-builder__panel--preview textarea {
   /* Auto-grow (Bill 2026-11-04): the box follows its text instead of a fixed
      40px. field-sizing is zero-cost per keystroke (no layout reads);
      Chrome/Edge only by design (no JS fallback). A manual
@@ -2275,9 +2117,7 @@ input.rjsf-builder__num-stepper-input::-webkit-inner-spin-button {
 .rjsf-builder__viewer .field,
 .rjsf-builder__viewer .form-group,
 .rjsf-builder__panel--preview .field,
-.rjsf-builder__panel--preview .form-group,
-.rjsf-builder__panel--preview-full .field,
-.rjsf-builder__panel--preview-full .form-group {
+.rjsf-builder__panel--preview .form-group {
   display: grid;
   gap: 1px;
   margin: 0 !important;
@@ -2287,18 +2127,14 @@ input.rjsf-builder__num-stepper-input::-webkit-inner-spin-button {
 .rjsf-builder__viewer .field.field-boolean,
 .rjsf-builder__viewer .form-group.field-boolean,
 .rjsf-builder__panel--preview .field.field-boolean,
-.rjsf-builder__panel--preview .form-group.field-boolean,
-.rjsf-builder__panel--preview-full .field.field-boolean,
-.rjsf-builder__panel--preview-full .form-group.field-boolean {
+.rjsf-builder__panel--preview .form-group.field-boolean {
   display: block;
 }
 
 .rjsf-builder__viewer .field > label,
 .rjsf-builder__viewer .field > .control-label,
 .rjsf-builder__panel--preview .field > label,
-.rjsf-builder__panel--preview .field > .control-label,
-.rjsf-builder__panel--preview-full .field > label,
-.rjsf-builder__panel--preview-full .field > .control-label {
+.rjsf-builder__panel--preview .field > .control-label {
   margin: 0 0 1px !important;
   line-height: 1.2;
 }
@@ -2306,28 +2142,23 @@ input.rjsf-builder__num-stepper-input::-webkit-inner-spin-button {
 .rjsf-builder__viewer .help-block,
 .rjsf-builder__viewer .text-muted,
 .rjsf-builder__panel--preview .help-block,
-.rjsf-builder__panel--preview .text-muted,
-.rjsf-builder__panel--preview-full .help-block,
-.rjsf-builder__panel--preview-full .text-muted {
+.rjsf-builder__panel--preview .text-muted {
   margin: 0 !important;
 }
 
 .rjsf-builder__viewer .form-control,
-.rjsf-builder__panel--preview .form-control,
-.rjsf-builder__panel--preview-full .form-control {
+.rjsf-builder__panel--preview .form-control {
   margin: 0 !important;
   min-height: 30px;
 }
 
 .rjsf-builder__viewer .field .checkbox,
-.rjsf-builder__panel--preview .field .checkbox,
-.rjsf-builder__panel--preview-full .field .checkbox {
+.rjsf-builder__panel--preview .field .checkbox {
   margin: 0;
 }
 
 .rjsf-builder__viewer .field .checkbox > label,
-.rjsf-builder__panel--preview .field .checkbox > label,
-.rjsf-builder__panel--preview-full .field .checkbox > label {
+.rjsf-builder__panel--preview .field .checkbox > label {
   display: inline-flex;
   align-items: center;
   gap: 8px;
@@ -2339,16 +2170,13 @@ input.rjsf-builder__num-stepper-input::-webkit-inner-spin-button {
 .rjsf-builder__viewer .field .checkbox > label::before,
 .rjsf-builder__viewer .field .checkbox > label::after,
 .rjsf-builder__panel--preview .field .checkbox > label::before,
-.rjsf-builder__panel--preview .field .checkbox > label::after,
-.rjsf-builder__panel--preview-full .field .checkbox > label::before,
-.rjsf-builder__panel--preview-full .field .checkbox > label::after {
+.rjsf-builder__panel--preview .field .checkbox > label::after {
   content: none !important;
   display: none !important;
 }
 
 .rjsf-builder__viewer .field input[type="checkbox"],
-.rjsf-builder__panel--preview .field input[type="checkbox"],
-.rjsf-builder__panel--preview-full .field input[type="checkbox"] {
+.rjsf-builder__panel--preview .field input[type="checkbox"] {
   appearance: none;
   -webkit-appearance: none;
   box-sizing: border-box;
@@ -2373,8 +2201,7 @@ input.rjsf-builder__num-stepper-input::-webkit-inner-spin-button {
 }
 
 .rjsf-builder__viewer .field input[type="checkbox"]::before,
-.rjsf-builder__panel--preview .field input[type="checkbox"]::before,
-.rjsf-builder__panel--preview-full .field input[type="checkbox"]::before {
+.rjsf-builder__panel--preview .field input[type="checkbox"]::before {
   content: "";
   width: 5px;
   height: 9px;
@@ -2386,35 +2213,30 @@ input.rjsf-builder__num-stepper-input::-webkit-inner-spin-button {
 }
 
 .rjsf-builder__viewer .field input[type="checkbox"]:checked,
-.rjsf-builder__panel--preview .field input[type="checkbox"]:checked,
-.rjsf-builder__panel--preview-full .field input[type="checkbox"]:checked {
+.rjsf-builder__panel--preview .field input[type="checkbox"]:checked {
   border-color: var(--rb-accent);
   background: var(--rb-accent);
 }
 
 .rjsf-builder__viewer .field input[type="checkbox"]:checked::before,
-.rjsf-builder__panel--preview .field input[type="checkbox"]:checked::before,
-.rjsf-builder__panel--preview-full .field input[type="checkbox"]:checked::before {
+.rjsf-builder__panel--preview .field input[type="checkbox"]:checked::before {
   transform: translateY(-1px) rotate(45deg) scale(1);
 }
 
 .rjsf-builder__viewer .field input[type="checkbox"]:focus-visible,
-.rjsf-builder__panel--preview .field input[type="checkbox"]:focus-visible,
-.rjsf-builder__panel--preview-full .field input[type="checkbox"]:focus-visible {
+.rjsf-builder__panel--preview .field input[type="checkbox"]:focus-visible {
   outline: none;
   box-shadow: 0 0 0 3px rgba(47, 111, 235, 0.18);
 }
 
 .rjsf-builder--theme-contrast .rjsf-builder__viewer .field input[type="checkbox"],
-.rjsf-builder--theme-contrast .rjsf-builder__panel--preview .field input[type="checkbox"],
-.rjsf-builder--theme-contrast .rjsf-builder__panel--preview-full .field input[type="checkbox"] {
+.rjsf-builder--theme-contrast .rjsf-builder__panel--preview .field input[type="checkbox"] {
   border-color: #64748b;
   background: #111827;
 }
 
 .rjsf-builder--theme-contrast .rjsf-builder__viewer .field input[type="checkbox"]:checked,
-.rjsf-builder--theme-contrast .rjsf-builder__panel--preview .field input[type="checkbox"]:checked,
-.rjsf-builder--theme-contrast .rjsf-builder__panel--preview-full .field input[type="checkbox"]:checked {
+.rjsf-builder--theme-contrast .rjsf-builder__panel--preview .field input[type="checkbox"]:checked {
   border-color: #60a5fa;
   background: #60a5fa;
 }
@@ -2423,8 +2245,7 @@ input.rjsf-builder__num-stepper-input::-webkit-inner-spin-button {
    !important throughout: the legacy RjsfFormBuilder bundle lands later in the
    aggregated widgets.css and overrides checkbox geometry/margins. */
 .rjsf-builder__viewer .form-group.rjsf-builder__field--switch input[type="checkbox"],
-.rjsf-builder__panel--preview .form-group.rjsf-builder__field--switch input[type="checkbox"],
-.rjsf-builder__panel--preview-full .form-group.rjsf-builder__field--switch input[type="checkbox"] {
+.rjsf-builder__panel--preview .form-group.rjsf-builder__field--switch input[type="checkbox"] {
   appearance: none;
   -webkit-appearance: none;
   width: 40px !important;
@@ -2448,15 +2269,13 @@ input.rjsf-builder__num-stepper-input::-webkit-inner-spin-button {
 /* Kill the legacy bundle's checkmark glyph (drawn via ::after / background
    image on the same class names) — the pill + knob are the whole control. */
 .rjsf-builder__viewer .form-group.rjsf-builder__field--switch input[type="checkbox"]::after,
-.rjsf-builder__panel--preview .form-group.rjsf-builder__field--switch input[type="checkbox"]::after,
-.rjsf-builder__panel--preview-full .form-group.rjsf-builder__field--switch input[type="checkbox"]::after {
+.rjsf-builder__panel--preview .form-group.rjsf-builder__field--switch input[type="checkbox"]::after {
   content: none !important;
   display: none !important;
 }
 
 .rjsf-builder__viewer .form-group.rjsf-builder__field--switch .checkbox label,
-.rjsf-builder__panel--preview .form-group.rjsf-builder__field--switch .checkbox label,
-.rjsf-builder__panel--preview-full .form-group.rjsf-builder__field--switch .checkbox label {
+.rjsf-builder__panel--preview .form-group.rjsf-builder__field--switch .checkbox label {
   cursor: pointer;
   display: inline-flex !important;
   align-items: center;
@@ -2466,15 +2285,13 @@ input.rjsf-builder__num-stepper-input::-webkit-inner-spin-button {
 }
 
 .rjsf-builder__viewer .form-group.rjsf-builder__field--switch input[type="checkbox"]:hover,
-.rjsf-builder__panel--preview .form-group.rjsf-builder__field--switch input[type="checkbox"]:hover,
-.rjsf-builder__panel--preview-full .form-group.rjsf-builder__field--switch input[type="checkbox"]:hover {
+.rjsf-builder__panel--preview .form-group.rjsf-builder__field--switch input[type="checkbox"]:hover {
   background: #b3c0d1 !important;
   border-color: #9dabc0 !important;
 }
 
 .rjsf-builder__viewer .form-group.rjsf-builder__field--switch input[type="checkbox"]:focus-visible,
-.rjsf-builder__panel--preview .form-group.rjsf-builder__field--switch input[type="checkbox"]:focus-visible,
-.rjsf-builder__panel--preview-full .form-group.rjsf-builder__field--switch input[type="checkbox"]:focus-visible {
+.rjsf-builder__panel--preview .form-group.rjsf-builder__field--switch input[type="checkbox"]:focus-visible {
   outline: none !important;
   box-shadow:
     inset 0 1px 2px rgba(15, 23, 42, 0.12),
@@ -2482,8 +2299,7 @@ input.rjsf-builder__num-stepper-input::-webkit-inner-spin-button {
 }
 
 .rjsf-builder__viewer .form-group.rjsf-builder__field--switch input[type="checkbox"]::before,
-.rjsf-builder__panel--preview .form-group.rjsf-builder__field--switch input[type="checkbox"]::before,
-.rjsf-builder__panel--preview-full .form-group.rjsf-builder__field--switch input[type="checkbox"]::before {
+.rjsf-builder__panel--preview .form-group.rjsf-builder__field--switch input[type="checkbox"]::before {
   content: "";
   position: absolute;
   top: 50%;
@@ -2500,16 +2316,14 @@ input.rjsf-builder__num-stepper-input::-webkit-inner-spin-button {
 }
 
 .rjsf-builder__viewer .form-group.rjsf-builder__field--switch input[type="checkbox"]:checked,
-.rjsf-builder__panel--preview .form-group.rjsf-builder__field--switch input[type="checkbox"]:checked,
-.rjsf-builder__panel--preview-full .form-group.rjsf-builder__field--switch input[type="checkbox"]:checked {
+.rjsf-builder__panel--preview .form-group.rjsf-builder__field--switch input[type="checkbox"]:checked {
   border-color: var(--rb-accent) !important;
   background: var(--rb-accent) !important;
   box-shadow: none !important;
 }
 
 .rjsf-builder__viewer .form-group.rjsf-builder__field--switch input[type="checkbox"]:checked::before,
-.rjsf-builder__panel--preview .form-group.rjsf-builder__field--switch input[type="checkbox"]:checked::before,
-.rjsf-builder__panel--preview-full .form-group.rjsf-builder__field--switch input[type="checkbox"]:checked::before {
+.rjsf-builder__panel--preview .form-group.rjsf-builder__field--switch input[type="checkbox"]:checked::before {
   transform: translateY(-50%) translateX(18px) !important;
 }
 
@@ -2581,8 +2395,7 @@ input.rjsf-builder__num-stepper-input::-webkit-inner-spin-button {
   margin: 0;
 }
 
-.rjsf-builder__panel--preview .rjsf-builder__section,
-.rjsf-builder__panel--preview-full .rjsf-builder__section {
+.rjsf-builder__panel--preview .rjsf-builder__section {
   gap: 1px;
 }
 
@@ -2694,13 +2507,11 @@ input.rjsf-builder__num-stepper-input::-webkit-inner-spin-button {
   overflow-wrap: anywhere;
 }
 
-.rjsf-builder__panel--preview .rjsf-builder__object,
-.rjsf-builder__panel--preview-full .rjsf-builder__object {
+.rjsf-builder__panel--preview .rjsf-builder__object {
   gap: 2px;
 }
 
-.rjsf-builder__panel--preview .rjsf-builder__section--titled,
-.rjsf-builder__panel--preview-full .rjsf-builder__section--titled {
+.rjsf-builder__panel--preview .rjsf-builder__section--titled {
   border: 1px solid #bccbe4;
   border-left: 4px solid #8ea7d0;
   border-radius: 10px;
@@ -2711,15 +2522,13 @@ input.rjsf-builder__num-stepper-input::-webkit-inner-spin-button {
     0 1px 2px rgba(26, 53, 102, 0.08);
 }
 
-.rjsf-builder__panel--preview .rjsf-builder__section--titled .rjsf-builder__section-header,
-.rjsf-builder__panel--preview-full .rjsf-builder__section--titled .rjsf-builder__section-header {
+.rjsf-builder__panel--preview .rjsf-builder__section--titled .rjsf-builder__section-header {
   padding-bottom: 2px;
   border-bottom: 1px solid #c8d5ea;
   margin-bottom: 0;
 }
 
-.rjsf-builder__panel--preview .rjsf-builder__section--untitled,
-.rjsf-builder__panel--preview-full .rjsf-builder__section--untitled {
+.rjsf-builder__panel--preview .rjsf-builder__section--untitled {
   margin-top: 0;
 }
 
@@ -2740,13 +2549,11 @@ input.rjsf-builder__num-stepper-input::-webkit-inner-spin-button {
   margin-bottom: 0;
 }
 
-.rjsf-builder__panel--preview .rjsf-builder__section--titled,
-.rjsf-builder__panel--preview-full .rjsf-builder__section--titled {
+.rjsf-builder__panel--preview .rjsf-builder__section--titled {
   padding: 5px 6px 6px;
 }
 
-.rjsf-builder__panel--preview .rjsf-builder__section--titled .rjsf-builder__section-header,
-.rjsf-builder__panel--preview-full .rjsf-builder__section--titled .rjsf-builder__section-header {
+.rjsf-builder__panel--preview .rjsf-builder__section--titled .rjsf-builder__section-header {
   padding-bottom: 2px;
 }
 
@@ -2765,10 +2572,7 @@ input.rjsf-builder__num-stepper-input::-webkit-inner-spin-button {
 .rjsf-builder__viewer .rjsf-builder__column-content,
 .rjsf-builder__panel--preview .rjsf-builder__grid,
 .rjsf-builder__panel--preview .rjsf-builder__columns,
-.rjsf-builder__panel--preview .rjsf-builder__column-content,
-.rjsf-builder__panel--preview-full .rjsf-builder__grid,
-.rjsf-builder__panel--preview-full .rjsf-builder__columns,
-.rjsf-builder__panel--preview-full .rjsf-builder__column-content {
+.rjsf-builder__panel--preview .rjsf-builder__column-content {
   gap: 4px;
 }
 
@@ -2785,8 +2589,7 @@ input.rjsf-builder__num-stepper-input::-webkit-inner-spin-button {
   border-bottom-color: #374151;
 }
 
-.rjsf-builder__panel--preview .rjsf-builder__section--jumped,
-.rjsf-builder__panel--preview-full .rjsf-builder__section--jumped {
+.rjsf-builder__panel--preview .rjsf-builder__section--jumped {
   box-shadow:
     0 0 0 2px rgba(75, 115, 194, 0.35),
     inset 0 1px 0 rgba(255, 255, 255, 0.95);
@@ -3129,12 +2932,11 @@ input.rjsf-builder__num-stepper-input::-webkit-inner-spin-button {
 }
 
 /* Hide the per-column drop zones only where nothing can be dropped (runtime
-   viewer, full Preview tab). NOT in .rjsf-builder__panel--preview: that is the
+   viewer; the full Preview tab until 0.25.0). NOT in .rjsf-builder__panel--preview: that is the
    designer's live canvas, and hiding the zones there left empty columns with
    no drop target at all (2026-09-04, Robin: "can't drag into column 3"). The
    canvas already omits the zones when drops are not accepted. */
-.rjsf-builder__viewer .rjsf-builder__column-drop,
-.rjsf-builder__panel--preview-full .rjsf-builder__column-drop {
+.rjsf-builder__viewer .rjsf-builder__column-drop {
   display: none;
 }
 
@@ -3646,10 +3448,6 @@ input.rjsf-builder__num-stepper-input::-webkit-inner-spin-button {
     grid-template-columns: minmax(0, 1fr);
   }
 
-  .rjsf-builder__document-output-layout {
-    grid-template-columns: minmax(0, 1fr);
-  }
-
   .rjsf-builder__layout {
     grid-template-columns: minmax(220px, 280px) minmax(0, 1fr) !important;
   }
@@ -3680,11 +3478,6 @@ input.rjsf-builder__num-stepper-input::-webkit-inner-spin-button {
   .rjsf-builder__topline {
     flex-direction: column;
     align-items: stretch;
-  }
-
-  .rjsf-builder__modes {
-    width: 100%;
-    justify-content: space-between;
   }
 
   .rjsf-builder__stats {
@@ -4035,8 +3828,7 @@ input.rjsf-builder__num-stepper-input::-webkit-inner-spin-button {
    without container query support.
    ============================================================ */
 .rjsf-builder__viewer,
-.rjsf-builder__panel--preview,
-.rjsf-builder__panel--preview-full {
+.rjsf-builder__panel--preview {
   container-type: inline-size;
   container-name: fs-formpane;
 }
@@ -4675,6 +4467,10 @@ details.rjsf-builder__group[open] .rjsf-builder__group-chev { transform: rotate(
    layout (beside | above | inline) and density (compact | standard | spacious). */
 .fsdoc {
   --fsdoc-gap: 2px;
+  /* 0.25.0 (OLA-2131 D6): the space around each question row. Spacing now
+     spreads the fields themselves; --fsdoc-gap stays for paragraphs. Compact
+     is the same 2px as before. */
+  --fsdoc-row-gap: 2px;
   --fsdoc-head-gap: 14px;
   --fsdoc-line: 1.4;
   --fsdoc-label-col: 32%;
@@ -4684,12 +4480,14 @@ details.rjsf-builder__group[open] .rjsf-builder__group-chev { transform: rotate(
 
 .fsdoc--standard {
   --fsdoc-gap: 5px;
+  --fsdoc-row-gap: 9px;
   --fsdoc-head-gap: 22px;
   --fsdoc-line: 1.5;
 }
 
 .fsdoc--spacious {
   --fsdoc-gap: 9px;
+  --fsdoc-row-gap: 16px;
   --fsdoc-head-gap: 30px;
   --fsdoc-line: 1.6;
 }
@@ -4713,11 +4511,13 @@ details.rjsf-builder__group[open] .rjsf-builder__group-chev { transform: rotate(
   margin: 0;
 }
 
+/* 0.26.0 (OLA-2139): the answer starts right after the label and its colon
+   (it sat in a fixed column a third of the way across the page). */
 .fsdoc--beside .fsdoc-row {
   display: grid;
-  grid-template-columns: var(--fsdoc-label-col) minmax(0, 1fr);
-  column-gap: 14px;
-  padding: var(--fsdoc-gap) 0;
+  grid-template-columns: fit-content(60%) minmax(0, 1fr);
+  column-gap: 0.5em;
+  padding: var(--fsdoc-row-gap) 0;
   border-bottom: 1px solid var(--fsdoc-rule);
   break-inside: avoid;
 }
@@ -4726,7 +4526,7 @@ details.rjsf-builder__group[open] .rjsf-builder__group-chev { transform: rotate(
 .fsdoc--above .fsdoc-row,
 .fsdoc--below .fsdoc-row--under {
   display: block;
-  padding: var(--fsdoc-gap) 0;
+  padding: var(--fsdoc-row-gap) 0;
   border-bottom: 1px solid var(--fsdoc-rule);
 }
 
@@ -4736,15 +4536,21 @@ details.rjsf-builder__group[open] .rjsf-builder__group-chev { transform: rotate(
   display: block;
 }
 
-.fsdoc--beside .fsdoc-colon,
 .fsdoc--above .fsdoc-colon,
 .fsdoc--below .fsdoc-colon,
+.fsdoc .fsdoc-matrix .fsdoc-colon,
 .fsdoc .fsdoc-row.fsdoc-row--below .fsdoc-colon {
   display: none;
 }
 
-/* Matrix: title, then one line per row with the answer in a narrow column. */
+.fsdoc .fsdoc-row.fsdoc-row--beside:not(.fsdoc-matrix .fsdoc-row) .fsdoc-colon {
+  display: inline;
+}
+
+/* Matrix: title, then one line per row with the answer in a narrow column.
+   Its rows are one question's lines: they keep the paragraph gap. */
 .fsdoc .fsdoc-matrix {
+  --fsdoc-row-gap: var(--fsdoc-gap);
   margin: calc(var(--fsdoc-gap) + 4px) 0;
 }
 
@@ -4753,7 +4559,7 @@ details.rjsf-builder__group[open] .rjsf-builder__group-chev { transform: rotate(
 }
 
 .fsdoc--inline p.fsdoc-row {
-  margin: 0 0 calc(var(--fsdoc-gap) + 2px);
+  margin: 0 0 calc(var(--fsdoc-row-gap) + 2px);
 }
 
 .fsdoc--beside .fsdoc-matrix .fsdoc-row,
@@ -4812,21 +4618,7 @@ details.rjsf-builder__group[open] .rjsf-builder__group-chev { transform: rotate(
   height: 28px;
 }
 
-/* Designer: Document style block on the Document output tab. */
-.rjsf-builder__output-style-row {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 8px 12px;
-  margin: 6px 0;
-}
-
-.rjsf-builder__output-style-title {
-  min-width: 150px;
-  font-weight: 600;
-  font-size: 13px;
-}
-
+/* Designer: answer-placement choices (the field's "How this prints"). */
 .rjsf-builder__output-style-choices {
   display: flex;
   flex-wrap: wrap;
@@ -4837,16 +4629,6 @@ details.rjsf-builder__group[open] .rjsf-builder__group-chev { transform: rotate(
   background: var(--rb-primary, #264ae5);
   border-color: var(--rb-primary, #264ae5);
   color: #fff;
-}
-
-.rjsf-builder__output-style-preview {
-  margin-top: 6px;
-  padding: 16px 18px;
-  border: 1px solid var(--rb-border);
-  border-radius: 8px;
-  background: #fff;
-  max-height: 520px;
-  overflow: auto;
 }
 
 /* Designer: per-field "How this prints" chooser and its live example. */
@@ -4881,20 +4663,16 @@ details.rjsf-builder__group[open] .rjsf-builder__group-chev { transform: rotate(
 .fsdoc--inline .fsdoc-row.fsdoc-row--beside,
 .fsdoc--below .fsdoc-row.fsdoc-row--beside {
   display: grid;
-  grid-template-columns: var(--fsdoc-label-col) minmax(0, 1fr);
-  column-gap: 14px;
+  grid-template-columns: fit-content(60%) minmax(0, 1fr);
+  column-gap: 0.5em;
   margin: 0;
-  padding: var(--fsdoc-gap) 0;
+  padding: var(--fsdoc-row-gap) 0;
   border-bottom: 1px solid var(--fsdoc-rule);
   break-inside: avoid;
 }
 
 .fsdoc--above .fsdoc-row--beside .fsdoc-label {
   display: inline;
-}
-
-.fsdoc--inline .fsdoc-row--beside .fsdoc-colon {
-  display: none;
 }
 
 .fsdoc--inline .fsdoc-row--under .fsdoc-label {
@@ -4914,7 +4692,7 @@ details.rjsf-builder__group[open] .rjsf-builder__group-chev { transform: rotate(
   flex-direction: column-reverse;
   justify-content: flex-end;
   margin: 0;
-  padding: calc(var(--fsdoc-gap) + 10px) 0 var(--fsdoc-gap);
+  padding: calc(var(--fsdoc-row-gap) + 10px) 0 var(--fsdoc-row-gap);
   border-bottom: 0;
   break-inside: avoid;
 }
@@ -5543,6 +5321,31 @@ details.rjsf-builder__group[open] .rjsf-builder__group-chev { transform: rotate(
   border-left-color: var(--rb-danger);
 }
 
+/* OLA-2131 D2: a warning (the template still works as saved) and its
+   one-click fix under the problem. */
+.rjsf-builder .rjsf-builder__rail-item--problem.rjsf-builder__rail-item--warning {
+  border-left-color: #b7791f;
+}
+
+.rjsf-builder .rjsf-builder__rail-fix {
+  margin: 4px 0 0 13px;
+  border: 1px solid var(--rb-border);
+  background: var(--rb-surface);
+  color: var(--rb-accent-strong);
+  border-radius: 999px;
+  padding: 2px 10px;
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1.5;
+  cursor: pointer;
+}
+
+.rjsf-builder .rjsf-builder__rail-fix:hover,
+.rjsf-builder .rjsf-builder__rail-fix:focus-visible {
+  border-color: var(--rb-accent);
+  background: var(--rb-accent-tint);
+}
+
 .rjsf-builder .rjsf-builder__rail-item:hover,
 .rjsf-builder .rjsf-builder__rail-item.is-selected {
   border-color: var(--rb-accent);
@@ -6082,6 +5885,10 @@ body.fs-turn-on { padding-bottom: 88px; }
 }
 textarea.fs-turn__input { min-height: 60px; resize: vertical; }
 .fs-turn__input:focus-visible { outline: 2px solid #4076f4; outline-offset: 1px; }
+/* 0.24.4: answers are fixed once the signer has signed: still easy to read, not a greyed-out field */
+.fs-turn__input:disabled { background: #f5f6f8; color: #1c2230; -webkit-text-fill-color: #1c2230; opacity: 1; cursor: default; }
+.fs-turn__choice:has(input:disabled),
+.fs-turn__fill--check:has(input:disabled) { cursor: default; }
 .fs-turn__fill--choices { display: flex; flex-wrap: wrap; gap: 4px 16px; }
 .fs-turn__choice,
 .fs-turn__fill--check {
@@ -6607,7 +6414,8 @@ textarea.fs-turn__input { min-height: 60px; resize: vertical; }
 }
 
 /* 1a: the form title the document prints, on top of the designer's
-   printed-output previews (Document Output tab, Preview as Printed output).
+   printed-output preview (Preview as Printed output; until 0.25.0 also the
+   Document Output tab).
    The Mendix page hides [data-fs-print-title] when the form's "Form title
    on the document" is off. */
 .rjsf-builder .rjsf-builder__print-title,
@@ -6722,4 +6530,109 @@ textarea.fs-turn__input { min-height: 60px; resize: vertical; }
 .rjsf-builder .form-group.rjsf-builder__field--opts-stacked:not(.rjsf-builder__field--opt-modern) > .checkboxes > .checkbox > label > input[type="checkbox"] {
   align-self: flex-start;
   top: 2px;
+}
+
+/* ============================================================
+   0.25.0 (OLA-2131 Document feedback 12/9)
+   ============================================================ */
+
+/* D5: while the canvas shows Preview, the toolbox and properties columns are
+   left out and the preview takes the whole width (also on a narrow
+   designer, whose 42px side rails would otherwise stay as empty tracks). */
+.rjsf-builder .rjsf-builder__layout.rjsf-builder__layout--canvas-only,
+.rjsf-builder--narrow .rjsf-builder__layout.rjsf-builder__layout--canvas-only {
+  grid-template-columns: minmax(0, 1fr) !important;
+}
+
+.rjsf-builder--narrow .rjsf-builder__layout--canvas-only > .rjsf-builder__panel--preview {
+  grid-column: 1;
+}
+
+/* D3: Preview as Printed output is a page of its own: a white sheet,
+   centred, at its natural height (no inner scroll box, no second border
+   inside the canvas). */
+.rjsf-builder .rjsf-builder__device .rjsf-builder__print-page {
+  max-width: 820px;
+  width: 100%;
+  margin: 4px auto 24px;
+  padding: 36px 44px 44px;
+  background: #fff;
+  border: 0;
+  border-radius: 4px;
+  box-shadow: 0 1px 3px rgba(20, 33, 61, 0.12), 0 8px 28px rgba(20, 33, 61, 0.1);
+  max-height: none;
+  overflow: visible;
+  box-sizing: border-box;
+}
+
+/* the sheet lies on a light backdrop, so it reads as a page */
+.rjsf-builder .rjsf-builder__device[data-fs-preview-as="print"]:not(.rjsf-builder__device--phone) {
+  background: var(--rb-bg, #f5f7fb);
+  border-radius: 10px;
+  padding: 18px 16px 2px;
+}
+
+.rjsf-builder .rjsf-builder__device--phone .rjsf-builder__print-page {
+  padding: 18px 16px 22px;
+  margin-bottom: 8px;
+}
+
+/* D4: the JSON view (Olari admins) has its own way back to the designer. */
+.rjsf-builder .rjsf-builder__json-head {
+  grid-column: 1 / -1;
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 14px;
+}
+
+/* D4: the JSON entry, on the page's .fs-designer-admin host (outside
+   .rjsf-builder, so it carries its own colours). Small and quiet. */
+.rjsf-builder-admin {
+  --rb-border: #d8dee9;
+  --rb-muted: #5f6b7a;
+  --rb-accent: #2f6feb;
+  --rb-accent-strong: #1f57c9;
+  display: inline-flex;
+  align-items: center;
+  font-family: "Inter", "Segoe UI", sans-serif;
+}
+
+.rjsf-builder-admin .rjsf-builder-admin__json {
+  border: 1px dashed var(--rb-border);
+  background: transparent;
+  color: var(--rb-muted);
+  border-radius: 7px;
+  padding: 3px 9px;
+  font-size: 11.5px;
+  font-weight: 600;
+  line-height: 1.4;
+  letter-spacing: 0.02em;
+  cursor: pointer;
+}
+
+.rjsf-builder-admin .rjsf-builder-admin__json:hover,
+.rjsf-builder-admin .rjsf-builder-admin__json:focus-visible {
+  border-color: var(--rb-accent);
+  color: var(--rb-accent);
+}
+
+.rjsf-builder-admin .rjsf-builder-admin__json[aria-pressed="true"] {
+  border-style: solid;
+  border-color: var(--rb-accent);
+  color: var(--rb-accent-strong);
+  background: rgba(47, 111, 235, 0.08);
+}
+
+.rjsf-builder__save-trouble {
+  position: sticky;
+  top: 0;
+  z-index: 5;
+  margin: 0 0 12px;
+  padding: 10px 14px;
+  border: 1px solid #e0a526;
+  border-radius: 8px;
+  background: #fff7e0;
+  color: #5c4200;
+  font-weight: 600;
 }
