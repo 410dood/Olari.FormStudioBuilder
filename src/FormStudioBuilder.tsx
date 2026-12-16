@@ -12118,6 +12118,8 @@ function ObjectTemplate(props: any): ReactElement {
         : undefined;
       const insightProblems =
         designerShowProblems && insight ? insight.problems : [];
+      const insightWarnings =
+        designerShowProblems && insight ? insight.warnings : [];
       const relation = reorderEnabled
         ? designerRelationByKey[itemKey]
         : undefined;
@@ -12155,7 +12157,11 @@ function ObjectTemplate(props: any): ReactElement {
           }${dragOverKey === itemKey ? " rjsf-builder__col--drag-over" : ""}${
             draftSpan !== null ? " rjsf-builder__col--resizing" : ""
           }${isSelected ? " rjsf-builder__col--selected" : ""}${
-            insightProblems.length ? " rjsf-builder__col--problem" : ""
+            insightProblems.length
+              ? " rjsf-builder__col--problem"
+              : insightWarnings.length
+              ? " rjsf-builder__col--warning"
+              : ""
           }${
             relation ? ` rjsf-builder__col--${relation}` : ""
           }${
@@ -12461,13 +12467,22 @@ function ObjectTemplate(props: any): ReactElement {
               ) : null}
             </div>
           ) : null}{" "}
-          {insightProblems.length ? (
+          {insightProblems.length || insightWarnings.length ? (
             <div className="rjsf-builder__field-problems">
               {insightProblems.map((text, index) => (
                 <div
                   key={`${index}-${text}`}
                   className="rjsf-builder__field-problem"
                   data-fs-problem=""
+                >
+                  {text}
+                </div>
+              ))}
+              {insightWarnings.map((text, index) => (
+                <div
+                  key={`warning-${index}-${text}`}
+                  className="rjsf-builder__field-problem rjsf-builder__field-problem--warning"
+                  data-fs-warning=""
                 >
                   {text}
                 </div>
@@ -16036,6 +16051,8 @@ interface DesignerProblem {
 /** What the designer canvas shows on one field (keyed by component key). */
 interface DesignerFieldInsight {
   problems: string[];
+  /** Problems with severity "warning": shown in amber, not red. */
+  warnings: string[];
   /** "Shown when ..." sentence for the field's visibility rules. */
   ruleSentence?: string;
   /** How many other fields have a rule that reads this field. */
@@ -16188,7 +16205,8 @@ function computeDesignerInsights(
   known: DesignerKnownTokens | null,
   /** The form's signers; null = no Signers datasource (signer checks off). */
   signers: SignerRef[] | null = null,
-  /** The template title, when section titles print (else no title check). */
+  /** The template title, when it and the section titles both print (else
+   *  no title check). */
   printedTemplateTitle = ""
 ): DesignerInsights {
   const problems: DesignerProblem[] = [];
@@ -16205,7 +16223,7 @@ function computeDesignerInsights(
   const seenKeys = new Map<string, FormComponent>();
   const ensure = (key: string): DesignerFieldInsight => {
     if (!insightsByKey[key]) {
-      insightsByKey[key] = { problems: [], controls: 0 };
+      insightsByKey[key] = { problems: [], warnings: [], controls: 0 };
     }
     return insightsByKey[key];
   };
@@ -16224,7 +16242,10 @@ function computeDesignerInsights(
       text,
       ...extra
     });
-    ensure(component.key).problems.push(text);
+    const insight = ensure(component.key);
+    (extra?.severity === "warning" ? insight.warnings : insight.problems).push(
+      text
+    );
   };
   // 0.27.0 (OLA-2139): a section title that only repeats the template title
   // prints the same words twice. Nothing is left out by itself: the warning
@@ -16640,12 +16661,16 @@ function FormStudioBuilderMain(
       ?.querySelector<HTMLInputElement>(
         ".fs-dsg-printtitle input[type=checkbox]"
       ) ?? null;
-  const [printTitleChecked, setPrintTitleChecked] = useState<boolean>(false);
+  // Also read by Check (OLA-2148: no "prints twice" warning when the template
+  // title does not print). The page can fill its checkbox after this widget
+  // has rendered, so it is read after every render; a page without the
+  // checkbox counts as printing the title.
+  const [printTitleChecked, setPrintTitleChecked] = useState<boolean>(true);
   useEffect(() => {
-    if (formSettingsOpen) {
-      setPrintTitleChecked(!!printTitleInput()?.checked);
+    if (!viewModeIsViewer) {
+      setPrintTitleChecked(printTitleInput()?.checked ?? true);
     }
-  }, [formSettingsOpen]);
+  });
   useEffect(() => {
     if (!formSettingsOpen) {
       return;
@@ -20996,18 +21021,25 @@ function FormStudioBuilderMain(
             definition.components,
             designerKnownTokens,
             formSigners,
-            outputStyleOptions.outputGroupTitles ? definition.title : ""
+            printTitleChecked && outputStyleOptions.outputGroupTitles
+              ? definition.title
+              : ""
           ),
     [
       viewModeIsViewer,
       definition.components,
       definition.title,
       outputStyleOptions.outputGroupTitles,
+      printTitleChecked,
       designerKnownTokens,
       formSigners
     ]
   );
   const designerProblems = designerInsights.problems;
+  const designerWarningCount = designerProblems.filter(
+    (problem) => problem.severity === "warning"
+  ).length;
+  const designerErrorCount = designerProblems.length - designerWarningCount;
   const designerRelationByKey = useMemo<
     Record<string, "source" | "dependant">
   >(() => {
@@ -22163,15 +22195,28 @@ function FormStudioBuilderMain(
                 {checkActive ? (
                   designerProblems.length ? (
                     <Fragment>
-                      <span
-                        className="rjsf-builder__pill rjsf-builder__pill--bad"
-                        role="status"
-                        data-fs-problems-pill="bad"
-                      >
-                        {`${designerProblems.length} problem${
-                          designerProblems.length === 1 ? "" : "s"
-                        }`}
-                      </span>
+                      {designerErrorCount ? (
+                        <span
+                          className="rjsf-builder__pill rjsf-builder__pill--bad"
+                          role="status"
+                          data-fs-problems-pill="bad"
+                        >
+                          {`${designerErrorCount} problem${
+                            designerErrorCount === 1 ? "" : "s"
+                          }`}
+                        </span>
+                      ) : null}
+                      {designerWarningCount ? (
+                        <span
+                          className="rjsf-builder__pill rjsf-builder__pill--warning"
+                          role="status"
+                          data-fs-problems-pill="warning"
+                        >
+                          {`${designerWarningCount} warning${
+                            designerWarningCount === 1 ? "" : "s"
+                          }`}
+                        </span>
+                      ) : null}
                       <button
                         type="button"
                         className="rjsf-builder__button rjsf-builder__button--small rjsf-builder__check-step"

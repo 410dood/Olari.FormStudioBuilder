@@ -1,3 +1,9 @@
+## 0.28.1 (Check: warnings are not problems)
+Heather, OLA-2148: "section title repeats the template title" looked like an error, and showed when the template title does not print.
+- FIX (designer, Check): warnings have their own amber count ("1 warning") and amber text on the field; red "problems" are only real problems. Applies to every warning (repeated section title, own wording empty, wording of another field).
+- FIX (designer, Check): no repeated-title warning when "Template title on the document" is off (it was already left out when the section title does not print).
+- No widget XML change.
+
 ## 0.28.0 (the form saves its own answers)
 Follow-up to 0.27.5: the workaround for late save replies is gone; the form now owns saving (src/answerSaver.ts).
 - NEW (viewer): with On change and the new "Last saved" attribute set, the form saves itself: one save at a time, after 1.5 s without typing (5 s at most). A save counts only when the "Last saved" date has moved; otherwise it is sent again, also right after the connection is back.

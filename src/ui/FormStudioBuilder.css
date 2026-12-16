@@ -5168,6 +5168,12 @@ details.rjsf-builder__group[open] .rjsf-builder__group-chev { transform: rotate(
   border-color: var(--rb-danger);
 }
 
+.rjsf-builder .rjsf-builder__pill--warning {
+  background: #fbf0d6;
+  color: #8a5a12;
+  border-color: #b7791f;
+}
+
 .rjsf-builder .rjsf-builder__pill--ok {
   background: rgba(30, 138, 95, 0.1);
   color: #1e8a5f;
@@ -5410,6 +5416,15 @@ details.rjsf-builder__group[open] .rjsf-builder__group-chev { transform: rotate(
   font-weight: 600;
   color: var(--rb-danger);
   overflow-wrap: anywhere;
+}
+
+.rjsf-builder .rjsf-builder__field-problem.rjsf-builder__field-problem--warning {
+  color: #8a5a12;
+}
+
+.rjsf-builder .rjsf-builder__col.rjsf-builder__col--warning {
+  border: 1px solid #b7791f;
+  border-radius: 8px;
 }
 
 .rjsf-builder .rjsf-builder__col.rjsf-builder__col--problem {
@@ -6217,6 +6232,12 @@ textarea.fs-turn__input { min-height: 60px; resize: vertical; }
   background: rgba(192, 54, 44, 0.1);
   color: var(--rb-danger);
   border-color: var(--rb-danger);
+}
+
+.rjsf-builder-head .rjsf-builder__pill--warning {
+  background: #fbf0d6;
+  color: #8a5a12;
+  border-color: #b7791f;
 }
 
 .rjsf-builder-head .rjsf-builder__pill--ok {
